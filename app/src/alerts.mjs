@@ -22,7 +22,7 @@ import { sendMail, parseRecipients, normalizeSmtp, SMTP_SECURITY } from './smtp.
 import { renderOverviewHtml, renderEmail, scopePredicate } from './overview-mail.mjs';
 import { feishuCard, feishuFormatError } from './feishu-card.mjs';
 import { feishuAppLink } from './share.mjs';
-import { tokUnit, tokIn, tok, tokUnitLabel } from './tokens.mjs';
+import { tokUnit, tok, tokUnitLabel } from './tokens.mjs';
 import { NO_CC } from './db.mjs';
 
 /** 推送范围：全部 / 指定 API Key / 指定业务空间（最多 200 个） */
@@ -193,8 +193,8 @@ const rowLines = rows => rows.map((r, i) => `${i + 1}. ${r.name} ${r.value}${r.s
  * （企业微信消息上限 4096 字节，超出时从末尾整行删减；飞书卡片按大小自动取舍）
  */
 export const TAB_TEXT_OVERALL = 10;
-/** 标签页的标题行：“研发中心（1.23 B tokens，占 45.2%）”；综合排名不写占比（即全部） */
-const tabHead = t => `${t.name}（${t.value}${t.overall ? '' : `，占 ${t.share}`}）`;
+/** 标签页的标题行：“**研发中心**（1.23 B tokens，占 45.2%）”——只加粗名称，含 tokens 的数值不加粗；综合排名不写占比（即全部） */
+const tabHead = t => `**${t.name}**（${t.value}${t.overall ? '' : `，占 ${t.share}`}）`;
 /** 标签页中未显示的 Key 数：本页没有列出的（超出每页上限）加上卡片 / 文本中进一步省略的 */
 export const tabMore = (t, shown) => (t.more || 0) + Math.max(0, t.rows.length - shown);
 /**
@@ -205,21 +205,26 @@ export const tabMore = (t, shown) => (t.more || 0) + Math.max(0, t.rows.length -
 const sectionLines = sections => sections.flatMap(s => (s.tabs?.length
   ? ['', `#### ${s.title}${s.note ? `（${s.note}）` : ''}`, ...s.tabs.flatMap(t => {
     const rows = t.overall ? t.rows.slice(0, TAB_TEXT_OVERALL) : t.rows, more = tabMore(t, rows.length);
-    return [`**${tabHead(t)}**`, ...(rows.length ? rowLines(rows) : ['本期无用量']), ...(more ? [`…另有 ${more} 个 Key 未列出`] : [])];
+    return [tabHead(t), ...(rows.length ? rowLines(rows) : ['本期无用量']), ...(more ? [`…另有 ${more} 个 Key 未列出`] : [])];
   })]
   : s.rows?.length ? ['', `#### ${s.title}${s.note ? `（${s.note}）` : ''}`, ...rowLines(s.rows)] : s.items?.length ? ['', `#### ${s.title}`, ...s.items.map(i => i.text)] : []));
 /** 单位成本：每百万 tokens 的应付金额，写作“¥1.33 / M tokens” */
 const perMv = (cost, tokens) => (tokens > 0 ? `¥${(cost / tokens * 1e6).toFixed(2)} / M tokens` : '—');
 const perM = perMv;
-/** Token 排行：{ unit, rows: [{ name, value: '12.34 M tokens', share }] }，同一区块按最大值统一单位（K / M / B） */
+/**
+ * Token 排行：{ rows: [{ name, value: '12.34 M tokens', share }] }。每行按自身大小换算单位（K / M / B）：
+ * 同一区块统一按最大值取单位时，小的数值会显示为“0.00 B tokens”，看不出大小
+ */
 const tokRows = (rows, n, nameOf, total) => {
-  const list = rows.filter(r => (r.tokens || 0) > 0).sort((x, y) => y.tokens - x.tokens).slice(0, n), unit = tokUnit(list[0]?.tokens || 0);
-  return { unit, rows: list.map(r => ({ name: nameOf(r), value: `${tokIn(r.tokens, unit)} tokens`, share: pct(total ? r.tokens / total * 100 : 0) })) };
+  const list = rows.filter(r => (r.tokens || 0) > 0).sort((x, y) => y.tokens - x.tokens).slice(0, n);
+  return { rows: list.map(r => ({ name: nameOf(r), value: `${tok(r.tokens)} tokens`, share: pct(total ? r.tokens / total * 100 : 0) })) };
 };
-/** Token 排行区块（同一区块统一单位，数值自带 K / M / B） */
+/** Token 排行区块（数值自带 K / M / B） */
 const tokSec = (title, { rows }, name, basis) => ({ title, rows, ...head('token', name, basis) });
-/** 用量指标卡：标签为“昨日用量 / 本月累计”等，数值写作“89.01 M tokens” */
-const tokKpi = (label, n, rest = {}) => ({ label, value: `${tok(n)} tokens`, ...rest });
+/** 用量指标卡：数值写作“89.01 M”（加粗大字），单位写在小字标签中（“昨日用量（tokens）”）：含 tokens 的文字一律小号、不加粗 */
+const tokKpi = (label, n, rest = {}) => ({ label: `${label}（tokens）`, value: tok(n), ...rest });
+/** 单位成本指标卡：数值写作“¥1.33”（加粗大字），单位写在小字说明行（“每 M tokens · 按原价 ¥1.48”），标签不折行 */
+const unitKpi = (label, cost, gross, t) => ({ label, value: t > 0 ? `¥${(cost / t * 1e6).toFixed(2)}` : '—', sub: t > 0 ? `每 M tokens${gross - cost >= 0.005 ? ` · 按原价 ¥${(gross / t * 1e6).toFixed(2)}` : ''}` : '' });
 /** 用量涨跌：Token 增加不一定是坏事，卡片中用中性颜色显示 */
 const udelta = (label, a, b) => ({ ...delta(label, a, b), neutral: true });
 /** 每日柱状图数据：from..to 每天一根柱子，k 用于分组着色；val 取值（默认应付金额），scale 换算单位；有数据的天数不足 3 天时不画图 */
@@ -230,15 +235,15 @@ function dailyChart(title, rows, from, to, kOf, colors, val = r => r.cost || 0, 
   if (!first) return null;
   const values = [];
   for (let d = first > from ? first : from; d <= to; d = addDays(d, 1)) values.push({ d: d.slice(5), v: Math.round((by.get(d) || 0) * scale * 100) / 100, k: kOf(d) });
-  return values.length >= 3 ? { title, values, colors, unit: '元' } : null;
+  return values.length >= 3 ? { title, values, colors, unit: '元', note: '单位：元' } : null;
 }
 /** 每日 Token 柱状图：按区间内单日最大值选择单位（K / M / B），标题注明单位 */
 function tokenChart(title, rows, from, to, kOf, colors) {
   const by = new Map();
   for (const r of rows) if (r.day >= from && r.day <= to) by.set(r.day, (by.get(r.day) || 0) + (r.tokens || 0));
   const u = tokUnit(Math.max(0, ...by.values()));
-  const c = dailyChart(`${title}（${tokUnitLabel(u)}）`, rows, from, to, kOf, colors, r => r.tokens || 0, 1 / u.div);
-  return c && { ...c, unit: u.unit || '个' };
+  const c = dailyChart(title, rows, from, to, kOf, colors, r => r.tokens || 0, 1 / u.div);
+  return c && { ...c, unit: u.unit || '个', note: `单位：${tokUnitLabel(u)}` };
 }
 const pause = ms => (ms > 0 ? new Promise(r => setTimeout(r, ms)) : Promise.resolve());
 const BLUE = '#3370FF', BLUE_L = '#B7CBF9', TEAL = '#14A38B', TEAL_L = '#A7DED4', GREY_L = '#C9CDD4';
@@ -291,7 +296,7 @@ const cacheKpi = c => (c.hit == null ? [] : [{ label: '缓存命中率', value: 
 /** 文本消息中 Token 行的后缀：“；缓存命中率 95.1%，估算节省 ¥x” */
 const cacheText = c => (c.hit == null ? '' : `；缓存命中率 ${(c.hit * 100).toFixed(1)}%${c.saved >= 0.005 ? `，估算节省 ${yuan(c.saved)}` : ''}`);
 /** 文本消息的 Token 行（日报 / 周报 / 月报一致，正文第一行，加粗）：Token 与涨跌；累计或日均 Token 与输入输出比；缓存命中率与估算节省 */
-const tokLine = ({ label, t, pt, vs, second, ratio, cache }) => `**${label} ${tok(t)} tokens**，${vs} ${chg(t, pt)}；${second}${ratio ? `，${ratio}` : ''}${cacheText(cache)}`;
+const tokLine = ({ label, t, pt, vs, second, ratio, cache }) => `**${label}** ${tok(t)} tokens，${vs} ${chg(t, pt)}；${second}${ratio ? `，${ratio}` : ''}${cacheText(cache)}`;
 /** 费用行后缀：“，单位成本 ¥x / M tokens（按原价 ¥y / M tokens）” */
 const unitText = (cost, gross, t) => (t > 0 ? `，单位成本 ${perM(cost, t)}${offUnit(cost, gross) ? `（按原价 ${perMv(gross, t)}）` : ''}` : '');
 /**
@@ -307,7 +312,6 @@ const rptName = (kind, hasTok) => `${hasTok ? 'Token 用量' : '费用'}${kind}`
 const tokTag = (vs, a, b) => { const d = delta(vs, a, b); return d.dir ? { text: `用量${vs} ${d.dir === 'up' ? '↑' : '↓'} ${d.text.replace(/^[+−]/, '')}`, level: 'info' } : null; };
 /** 应付为 0 但有原价（全额抵扣）：单位成本 ¥0.00 会被误读为成本为零，同时给出按原价计算的单位成本 */
 const offUnit = (cost, gross) => Math.abs(cost) < 0.005 && gross >= 0.005;
-const unitSub = (cost, gross, t) => (t > 0 && gross - cost >= 0.005 ? `按原价 ${perMv(gross, t)}` : '按应付金额计算');
 /** 输入输出比作为指标卡说明行 */
 const ratioSub = r => (r ? { sub: r } : {});
 /** 有消费的 API Key 数：按原价计（被优惠券 / 节省计划全额抵扣的 Key 同样算有消费）；rows 为按日 × Key 或按月 × Key 的账单 */
@@ -351,7 +355,7 @@ function costChart(title, rows, from, to, kOf, colors) {
   const first = [...p.keys()].sort()[0], offs = [];
   for (let d = first > from ? first : from; d <= to; d = addDays(d, 1)) offs.push(Math.round(Math.max(0, (g.get(d) || 0) - (p.get(d) || 0)) * 100) / 100);
   if (offs.length !== c.values.length || !offs.some(v => v >= 0.01)) return c;
-  return { ...c, title: `${c.title} · 灰色为${OFF}，柱高为原价`, values: c.values.flatMap((v, i) => [v, { d: v.d, v: offs[i], k: OFF }]), colors: { ...c.colors, [OFF]: GREY_L } };
+  return { ...c, note: `${c.note} · 灰色为${OFF}，柱高为原价`, values: c.values.flatMap((v, i) => [v, { d: v.d, v: offs[i], k: OFF }]), colors: { ...c.colors, [OFF]: GREY_L } };
 }
 
 /**
@@ -680,9 +684,9 @@ export class AlertService {
           { label: `${accLabel}应付`, value: yuan(st.cost), sub: st.forecast != null ? `预计月末 ${yuan(st.forecast)}` : '' },
           ...(st.budget ? budgetKpi : [activeKpi(activeKeys(y), '前一日', activeKeys(pd))])],
         usage: hasTok ? [tokKpi('昨日用量', yt, { delta: udelta('较前一日', yt, pt) }), tokKpi(accLabel, st.tokens || 0, ratioSub(mr)),
-          { label: '昨日单位成本', value: perMv(yc, yt), sub: unitSub(yc, yo.gross, yt) }, ...cacheKpi(cy)] : null,
+          unitKpi('昨日单位成本', yc, yo.gross, yt), ...cacheKpi(cy)] : null,
         notes: [zn, scopeNote].filter(Boolean), sections,
-        chart: costChart('近 14 日每日费用（元）', rows14, addDays(day, -13), day, x => (x === day ? '昨日' : '此前'), { 此前: BLUE_L, 昨日: BLUE }),
+        chart: costChart('近 14 日每日费用', rows14, addDays(day, -13), day, x => (x === day ? '昨日' : '此前'), { 此前: BLUE_L, 昨日: BLUE }),
         tokenChart: hasTok ? tokenChart('近 14 日每日用量', rows14, addDays(day, -13), day, x => (x === day ? '昨日' : '此前'), { 此前: TEAL_L, 昨日: TEAL }) : null,
       };
       return { title: `${rptName('日报', hasTok)} · ${day}${tag}`, level: 'info', lines, doc, empty: yc < 0.005 && st.cost < 0.005 && yo.gross < 0.005 && (st.gross || 0) < 0.005, period: today, ready: true, path: '#/overview' };
@@ -692,7 +696,7 @@ export class AlertService {
     const period = weekly ? lw.key : addMonths(today.slice(0, 7), -1), pcyc = weekly ? null : addMonths(period, -1);
     const mdays = weekly ? 7 : daysInMonth(period), pdays = weekly ? 7 : daysInMonth(pcyc);
     const vs = weekly ? '较前一周' : '较上月', pLbl = weekly ? '前一周' : '上月';
-    const tRows = list => { const unit = tokUnit(Math.max(0, ...(list || []).map(x => x.tokens || 0))); return { unit, rows: (list || []).map(x => ({ name: clean(x.name), value: `${tokIn(x.tokens, unit)} tokens`, share: st.tokens ? pct(x.tokens / st.tokens * 100) : '' })) }; };
+    const tRows = list => ({ rows: (list || []).map(x => ({ name: clean(x.name), value: `${tok(x.tokens)} tokens`, share: st.tokens ? pct(x.tokens / st.tokens * 100) : '' })) });
     const pb = weekly ? '范围内上周总' : `范围内 ${period} 总`, pl = weekly ? '上周' : `${period} `;
     const sections = tokFirst([{ title: `${pl}费用 · API Key Top 5`, rows: rowsOf(st.topKeys), ...head('cost', 'API Key', pb + '应付') }, { title: `${pl}费用 · 模型 Top 3`, rows: rowsOf(st.topModels), ...head('cost', '模型', pb + '应付') }, this.ccTokenSection(`${pl}用量 · API Key 排名（按成本中心）`, st.tokenByKey || [], keys, st.tokens || 0, pb + '用量', { scoped: true }) || tokSec(`${pl}用量 · API Key Top 5`, tRows(st.tokenKeys), 'API Key', pb + '用量'), tokSec(`${pl}用量 · 模型 Top 3`, tRows(st.tokenModels), '模型', pb + '用量')]);
     const hasTok = (st.tokens || 0) > 0 || (st.prevTokens || 0) > 0;
@@ -705,15 +709,15 @@ export class AlertService {
     const mr = ratioText({ i: st.tokIn || 0, o: st.tokOut || 0 });
     const cw = hasTok ? cacheStats(this.scopeRows(weekly ? this.store.tokenIoRows(lw.from, lw.to) : this.store.tokenIoRows(period, period, 'M'), scope, keys)) : { hit: null };
     const head1 = weekly ? `**上周（${lw.from.slice(5)} ~ ${lw.to.slice(5)}）应付 ${yuan(st.cost)}**` : `**${period} 账期应付 ${yuan(st.cost)}**`;
-    const tl = weekly ? '上周用量' : `${period} 用量`;
+    const tl = weekly ? '上周用量' : '上月用量';
     const lines = [...lead(hasTok ? tokLine({ label: weekly ? `上周（${lw.from.slice(5)} ~ ${lw.to.slice(5)}）用量` : `${period} 账期用量`, t: st.tokens || 0, pt: st.prevTokens || 0, vs, cost: st.cost, gross: so.gross, second: `日均 ${tok((st.tokens || 0) / mdays)} tokens`, ratio: mr, cache: cw }) : null, `${head1}，${vs} ${chg(st.cost, st.prevCost)}，日均应付 ${yuan(st.cost / mdays)}${offText(so)}`, unitText(st.cost, so.gross, st.tokens || 0)), ...(zn ? [zn] : []),
       ...(!weekly && st.budget ? [`范围内 Key 预算 ${yuan(st.budget)}，${st.cost > st.budget ? `超出 ${yuan(st.cost - st.budget)}` : `使用 ${pct(st.cost / st.budget * 100)}`}`] : []), scopeNote, ...sectionLines(sections)];
     const d = delta(vs, st.cost, st.prevCost);
     const doc = { tags: [{ text: '指定范围', level: 'info' }],
-      kpis: [{ label: weekly ? '上周应付' : `${period} 应付`, value: yuan(st.cost), delta: d }, ...grossKpi(weekly ? '上周原价' : `${period} 原价`, so),
+      kpis: [{ label: weekly ? '上周应付' : '上月应付', value: yuan(st.cost), delta: d }, ...grossKpi(weekly ? '上周原价' : '上月原价', so),
         { label: '日均应付', value: yuan(st.cost / mdays), sub: `${pLbl}日均 ${yuan(st.prevCost / pdays)}` }, ...(!weekly && st.budget ? budgetKpi : [activeKpi(an, pLbl, apn)])],
       usage: hasTok ? [tokKpi(tl, st.tokens || 0, { delta: udelta(vs, st.tokens || 0, st.prevTokens || 0) }), tokKpi('日均用量', (st.tokens || 0) / mdays, ratioSub(mr)),
-        { label: weekly ? '上周单位成本' : '单位成本', value: perMv(st.cost, st.tokens), sub: unitSub(st.cost, so.gross, st.tokens || 0) }, ...cacheKpi(cw)] : null,
+        unitKpi(weekly ? '上周单位成本' : '单位成本', st.cost, so.gross, st.tokens || 0), ...cacheKpi(cw)] : null,
       notes: [weekly ? `统计周期：${lw.from} ~ ${lw.to}（较前一周 ${pw.from.slice(5)} ~ ${pw.to.slice(5)}）` : null, zn, scopeNote].filter(Boolean), sections };
     return { title: `${rptName(weekly ? '周报' : '月报', hasTok)} · ${period}${tag}`, level: 'info', lines, doc, empty: st.cost < 0.005 && st.prevCost < 0.005 && so.gross < 0.005 && (st.prevGross || 0) < 0.005, period, ready: kind === 'monthly' ? globalReady : true, path: '#/overview' };
   }
@@ -755,7 +759,7 @@ export class AlertService {
     const tabs = order.map(k => page(ccLabel(k), g.get(k)?.list || [], g.get(k)?.tokens || 0, k === pin ? { pinned: true } : {}));
     tabs.push(page('综合排名', rows, total, { overall: true }));
     const idleNote = idle.length ? ` · 本期无用量：${idle.slice(0, 5).map(ccLabel).join('、')}${idle.length > 5 ? ` 等 ${idle.length} 个` : ''}` : '';
-    return { title, tabs, kind: 'token', head: ['API Key', '用量', '占比'], note: `按用量排序 · 页内占比 = 占该成本中心用量，标题中的占比 = 占${basis}${idleNote}` };
+    return { title, tabs, kind: 'token', head: ['API Key', '用量', '占比'], note: `按用量排序 · 标题为该成本中心合计与占${/^[0-9]/.test(basis) ? " " : ""}${basis}的比例，行内占比为占该成本中心用量${idleNote}` };
   }
 
   /* ---------- 名称 ---------- */
@@ -987,9 +991,9 @@ export class AlertService {
           { label: `${accLabel}应付`, value: yuan(mtd), sub: fc != null ? `预计月末 ${yuan(fc)}` : '' },
           ...(b.monthly ? budgetKpi(mtd) : [activeKpi(activeKeys(y), '前一日', activeKeys(p))])],
         usage: hasTok ? [tokKpi('昨日用量', yt, { delta: udelta('较前一日', yt, pt) }), tokKpi(accLabel, mt, ratioSub(mr)),
-          { label: '昨日单位成本', value: perMv(yc, yt), sub: unitSub(yc, yo.gross, yt) }, ...cacheKpi(cy)] : null,
+          unitKpi('昨日单位成本', yc, yo.gross, yt), ...cacheKpi(cy)] : null,
         notes: [zn, ps].filter(Boolean), sections,
-        chart: costChart('近 14 日每日费用（元）', rows14, addDays(day, -13), day, x => (x === day ? '昨日' : '此前'), { 此前: BLUE_L, 昨日: BLUE }),
+        chart: costChart('近 14 日每日费用', rows14, addDays(day, -13), day, x => (x === day ? '昨日' : '此前'), { 此前: BLUE_L, 昨日: BLUE }),
         tokenChart: hasTok ? tokenChart('近 14 日每日用量', rows14, addDays(day, -13), day, x => (x === day ? '昨日' : '此前'), { 此前: TEAL_L, 昨日: TEAL }) : null,
       };
       // 应付为 0 但有原价（全部被抵扣）不算空报表：照常发送
@@ -1025,9 +1029,9 @@ export class AlertService {
         kpis: [{ label: '上周应付', value: yuan(c), delta: d }, ...grossKpi('上周原价', wo),
           { label: '日均应付', value: yuan(c / 7), sub: `前一周日均 ${yuan(o / 7)}` }, activeKpi(activeKeys(cur), '前一周', activeKeys(old))],
         usage: hasTok ? [tokKpi('上周用量', ct, { delta: udelta('较前一周', ct, ot) }), tokKpi('日均用量', ct / 7, ratioSub(wr)),
-          { label: '上周单位成本', value: perMv(c, ct), sub: unitSub(c, wo.gross, ct) }, ...cacheKpi(cw)] : null,
+          unitKpi('上周单位成本', c, wo.gross, ct), ...cacheKpi(cw)] : null,
         notes: [`统计周期：${last.from} ~ ${last.to}（较前一周 ${prev.from.slice(5)} ~ ${prev.to.slice(5)}）`, zn, ps].filter(Boolean), sections,
-        chart: costChart('近两周每日费用（元）', rows, prev.from, last.to, x => (x >= last.from ? '上周' : '前一周'), { 前一周: BLUE_L, 上周: BLUE }),
+        chart: costChart('近两周每日费用', rows, prev.from, last.to, x => (x >= last.from ? '上周' : '前一周'), { 前一周: BLUE_L, 上周: BLUE }),
         tokenChart: hasTok ? tokenChart('近两周每日用量', rows, prev.from, last.to, x => (x >= last.from ? '上周' : '前一周'), { 前一周: TEAL_L, 上周: TEAL }) : null,
       };
       return { title: `${rptName('周报', hasTok)} · ${last.key}`, level: 'info', lines, doc, empty: c < 0.005 && o < 0.005 && wo.gross < 0.005 && og < 0.005, period: last.key, path: `#/overview?from=${last.from}&to=${last.to}` };
@@ -1072,12 +1076,12 @@ export class AlertService {
     const d = delta('较上月', c, o);
     const doc = {
       tags: [hasTok ? tokTag('较上月', ct, ot) : null, b.monthly && c > b.monthly ? { text: '超出预算', level: 'bad' } : null, ...(ccOver.length ? [{ text: `${ccOver.length} 个成本中心超支`, level: 'bad' }] : []), dirTag(d)],
-      kpis: [{ label: `${cycle} 应付`, value: yuan(c), delta: d }, ...grossKpi(`${cycle} 原价`, { gross: g, off: g - c }),
+      kpis: [{ label: '上月应付', value: yuan(c), delta: d }, ...grossKpi('上月原价', { gross: g, off: g - c }),
         { label: '日均应付', value: yuan(c / mdays), sub: `上月日均 ${yuan(o / pdays)}` }, ...(b.monthly ? budgetKpi(c) : [activeKpi(activeKeys(rows), '上月', activeKeys(prows))])],
-      usage: hasTok ? [tokKpi(`${cycle} 用量`, ct, { delta: udelta('较上月', ct, ot) }), tokKpi('日均用量', ct / mdays, ratioSub(mr)),
-        { label: '单位成本', value: perMv(c, ct), sub: unitSub(c, g, ct) }, ...cacheKpi(cm)] : null,
+      usage: hasTok ? [tokKpi('上月用量', ct, { delta: udelta('较上月', ct, ot) }), tokKpi('日均用量', ct / mdays, ratioSub(mr)),
+        unitKpi('单位成本', c, g, ct), ...cacheKpi(cm)] : null,
       notes: [zn, ps, ccNote].filter(Boolean), sections,
-      chart: costChart(`${cycle} 每日费用（元）`, mdaily, cycle + '-01', last, () => '每日应付', { 每日应付: BLUE }),
+      chart: costChart(`${cycle} 每日费用`, mdaily, cycle + '-01', last, () => '每日应付', { 每日应付: BLUE }),
       tokenChart: hasTok ? tokenChart(`${cycle} 每日用量`, mdaily, cycle + '-01', last, () => '每日用量', { 每日用量: TEAL }) : null,
     };
     return { title: `${rptName('月报', hasTok)} · ${cycle}`, level: 'info', lines, doc, empty: c < 0.005 && o < 0.005 && g < 0.005 && og < 0.005, period: cycle, ready: this.monthlyReady(today), path: `#/overview?cycle=${cycle}` };

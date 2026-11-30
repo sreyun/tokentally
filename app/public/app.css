@@ -835,6 +835,8 @@ dialog.modal .dlg-b { max-height: calc(100vh - 140px); }
 .fc-rows > .fc-head { padding: 2px 0 4px; font-size: 11.5px; color: var(--ink-3); border-bottom: 1px solid var(--border); }
 .fc-rows > .fc-head b, .fc-rows > .fc-head small { font-weight: 500; color: var(--ink-3); text-align: right; }
 .fc-rows em { font-style: normal; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.fc-rows > div > b, .fc-rows > div > small { font-size: 12px; }
+.fc-rows > div > b.tok { font-weight: 400; color: var(--ink-2); }
 .fc-rows span { overflow-wrap: anywhere; }
 .fc-rows .fc-rsub { display: block; font-style: normal; font-size: 11.5px; color: var(--ink-3); }
 .fc-rows .fc-rsub.bad-text { color: var(--crit-ink); }

@@ -48,29 +48,24 @@ function kpiPanel(kpis) {
   };
 }
 
-/** 排行表头：与数据行相同的列宽，灰色小字标明单位（费用（元）/ Token 用量）与“占比” */
-function headRow(head, share) {
-  const h = t => md(font('grey', safe(t || '')), { text_size: 'notation' });
-  return {
-    tag: 'column_set', flex_mode: 'none', horizontal_spacing: 'small',
-    columns: [col(5, [h(head[0])]), col(3, [{ ...h(head[1]), text_align: 'right' }]), ...(share ? [col(2, [{ ...h(head[2]), text_align: 'right' }])] : [])],
-  };
-}
+/** 含 tokens 的文字（用量）：一律小号、不加粗，与金额区分主次 */
+const isTok = v => /tokens/.test(String(v));
 /**
- * 排行行：名称（带灰色排名）/ 金额（右对齐加粗）/ 占比（右对齐灰色）；每行一个分栏，名称折行也不会错位。
- * r.sub（如成本中心的预算使用情况）以小字显示在名称下方，超支 / 达到预警阈值时着色
+ * 排行行（所有排行统一样式，含成本中心标签页）：左栏为灰色序号 + 名称（r.sub 如成本中心预算使用情况以小字显示在名称下方，
+ * 超支 / 达到预警阈值时着色），右栏为数值与占比（小号字、右对齐）；金额加粗，用量（含 tokens）不加粗。
+ * 每行一个分栏，名称折行也不会错位；不再单独显示表头行（排序依据与占比口径写在小标题下方的说明中）
  */
 function rankRows(rows) {
-  const share = rows.some(r => r.share);
   return rows.map((r, i) => ({
-    tag: 'column_set', flex_mode: 'none', horizontal_spacing: 'small',
+    tag: 'column_set', horizontal_spacing: 'small',
     columns: [
-      col(5, [md(`${font('grey', String(i + 1))}　${safe(r.name)}`), ...(r.sub?.text ? [md(font(COLOR[r.sub.level] || 'grey', safe(r.sub.text)), { text_size: 'notation' })] : [])]),
-      col(3, [md(`**${safe(r.value)}**`, { text_align: 'right' })]),
-      ...(share ? [col(2, [md(font('grey', safe(r.share || '')), { text_align: 'right' })])] : []),
+      col(3, [md(`${font('grey', String(i + 1))}　${safe(r.name)}`), ...(r.sub?.text ? [md(font(COLOR[r.sub.level] || 'grey', safe(r.sub.text)), { text_size: 'notation' })] : [])]),
+      col(2, [md(`${isTok(r.value) ? safe(r.value) : `**${safe(r.value)}**`}${r.share ? `　${font('grey', safe(r.share))}` : ''}`, { text_align: 'right', text_size: 'notation' })]),
     ],
   }));
 }
+/** 小标题 + 下方灰色小字说明（排行、图表共用：标题不带单位，单位与口径写在说明中） */
+const titled = (title, note) => [md(`**${safe(title)}**`), ...(note ? [md(font('grey', safe(note)), { text_size: 'notation' })] : [])];
 
 /** 条目列表（告警 / 异常提示）：彩色标签 + 粗体要点 + 说明；超出字节上限时从末尾整条删减并注明 */
 function itemsMd(items, maxBytes, tail = '') {
@@ -111,16 +106,16 @@ function chartEl(c) {
  *  - max：最多显示的成本中心页数；超出时只显示前 max 页，综合排名仍在最后，并注明未显示的成本中心
  */
 function tabPanels(s, { mode, first, lim, overall, max }) {
-  const share = s.tabs.some(t => t.rows.some(r => r.share));
   const cc = s.tabs.filter(t => !t.overall), shown = cc.slice(0, max), hidden = cc.slice(shown.length);
   const ccFull = !hidden.length && shown.every((t, i) => !t.more && t.rows.length <= (i === 0 ? first : lim));
   const panels = [...shown, ...s.tabs.filter(t => t.overall)].map((t, i) => {
     const rows = t.rows.slice(0, t.overall ? overall : i === 0 ? first : lim), more = (t.more || 0) + (t.rows.length - rows.length);
     const moreText = t.overall && ccFull ? `其余 ${more} 个 Key 已在上方各成本中心页中列出` : `另有 ${more} 个 Key 未显示，请在系统中查看`;
-    const meta = `${safe(t.value)}${t.overall ? '' : ` · 占 ${safe(t.share)}`}${t.pinned ? ' · 置顶' : ''}`;
+    // 面板标题只能用同一字号：用量写作“337.69 M”（单位见小标题说明），不写 tokens
+    const meta = `${safe(String(t.value).replace(/\s*tokens$/, ''))}${t.overall ? '' : ` · 占 ${safe(t.share)}`}${t.pinned ? ' · 置顶' : ''}`;
     const body = mode === 'rows'
-      ? [...(s.head ? [headRow(s.head, share)] : []), ...rankRows(rows)]
-      : [md(rows.map((r, k) => `${font('grey', String(k + 1))}　${safe(r.name)}　**${safe(r.value)}**${r.share ? `　${font('grey', safe(r.share))}` : ''}`).join('\n'))];
+      ? rankRows(rows)
+      : [md(rows.map((r, k) => `${font('grey', String(k + 1))}　${safe(r.name)}　${isTok(r.value) ? safe(r.value) : `**${safe(r.value)}**`}${r.share ? `　${font('grey', safe(r.share))}` : ''}`).join('\n'), { text_size: 'notation' })];
     return {
       tag: 'collapsible_panel', expanded: i === 0,
       header: {
@@ -177,14 +172,14 @@ function buildCard({ title, subtitle, level = 'info', doc = {}, footer, link, li
   for (const n of doc.notes || []) E.push(md(font('grey', safe(n)), { text_size: 'notation' }));
   const at = mentions?.all ? '\n<at id=all></at>' : '';
   if (doc.items?.length) E.push(md(itemsMd(doc.items, 16000, at)));
-  for (const c of chart ? [doc.tokenChart, doc.chart] : []) if (c?.values?.length >= 3) E.push(md(`**${safe(c.title)}**`), chartEl(c));
+  for (const c of chart ? [doc.tokenChart, doc.chart] : []) if (c?.values?.length >= 3) E.push(...titled(c.title, c.note), chartEl(c));
   const secs = (doc.sections || []).filter(s => s.rows?.length || s.items?.length || s.tabs?.length);
   if (secs.length && E.length) E.push({ tag: 'hr' });
   for (const s of secs) {
     // 小标题后用灰色小字说明排序依据与占比的分母，避免把占比误读为涨跌幅
-    E.push(md(`**${safe(s.title)}**${s.note ? `　${font('grey', safe(s.note))}` : ''}`));
+    E.push(...titled(s.title, s.note));
     if (s.tabs?.length) E.push(...tabPanels(s, fit || TAB_FITS[0]));
-    else if (s.rows?.length) { if (s.head) E.push(headRow(s.head, s.rows.some(r => r.share))); E.push(...rankRows(s.rows)); }
+    else if (s.rows?.length) E.push(...rankRows(s.rows));
     else E.push(md(itemsMd(s.items, 6000)));
   }
   if (at && !doc.items?.length) E.push(md(at.trim()));
