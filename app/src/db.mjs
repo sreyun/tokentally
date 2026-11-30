@@ -575,6 +575,63 @@ export class Store {
       FROM api_keys k LEFT JOIN key_tags t ON t.api_key_id = k.api_key_id WHERE k.deleted_at IS NULL`).get();
     return { keys: r.keys || 0, tagged: r.tagged || 0 };
   }
+  /**
+   * 成本中心配置：{ items: [名称…]（顺序即推送消息中“按成本中心”用量排名的标签页顺序）, pinned: 置顶的名称或 '', configured, unlisted }。
+   * 尚未保存过配置时由 Key 的成本中心标签生成（按名称排序，configured = false；推送时按用量从高到低排列）。
+   * unlisted：Key 标签中出现、但不在已保存列表中的名称（如旧版本保存的标签）；置顶的名称不在列表中时按未置顶处理
+   */
+  costCenterConfig() {
+    const s = this.getSetting('costCenters', null);
+    const tags = [...new Set(this.costCenterTags().values())];
+    if (!s || typeof s !== 'object' || !Array.isArray(s.items)) return { items: tags.sort((a, b) => a.localeCompare(b, 'zh-CN')), pinned: '', configured: false, unlisted: [] };
+    const items = [...new Set(s.items.filter(x => typeof x === 'string' && x && x !== NO_CC))];
+    return { items, pinned: typeof s.pinned === 'string' && items.includes(s.pinned) ? s.pinned : '', configured: true, unlisted: tags.filter(t => !items.includes(t)) };
+  }
+  /** 归属设置中输入了列表之外的新成本中心：已保存过配置时追加到列表末尾（尚未保存过配置时列表由标签生成，无需追加） */
+  addCostCenters(names) {
+    const s = this.getSetting('costCenters', null);
+    if (!s || typeof s !== 'object' || !Array.isArray(s.items)) return 0;
+    const add = [...new Set(names)].filter(n => n && n !== NO_CC && !s.items.includes(n));
+    if (add.length) this.setSetting('costCenters', { ...s, items: [...s.items, ...add] });
+    return add.length;
+  }
+  /** 每个成本中心名称被多少个 Key 标签使用：{ name: { keys（Key 列表中未删除的 Key）, tags（全部标签，含已删除 / 只在账单中出现的 Key） } } */
+  costCenterKeyCounts() {
+    const out = new Map();
+    for (const r of this.q(`SELECT t.cost_center AS cc, COUNT(*) AS tags, SUM(CASE WHEN k.api_key_id IS NOT NULL AND k.deleted_at IS NULL THEN 1 ELSE 0 END) AS keys
+      FROM key_tags t LEFT JOIN api_keys k ON k.api_key_id = t.api_key_id WHERE COALESCE(t.cost_center, '') <> '' GROUP BY t.cost_center`).all()) out.set(r.cc, { keys: r.keys || 0, tags: r.tags || 0 });
+    return out;
+  }
+  /**
+   * 保存成本中心配置。items：[{ name, from }]，顺序即标签页顺序；from 为原名称（新增时为空）。原有的成本中心（已保存列表 + Key 标签中的名称）
+   * 没有出现在任何 from 中即为删除。调用方已校验：名称规范、互不重复，from 互不重复且都是原有名称，pinned 为空或 items 中的名称。
+   *  - 改名：同步改写 Key 标签与成本中心预算（先改为临时名再改为新名，A ↔ B 互换名称也不会合并）
+   *  - 删除：使用它的 Key 的成本中心清空（变为未分配），删除其预算；先于改名处理，因此“删除 B、把 A 改名为 B”按字面意思生效
+   * 返回 { added, renamed, deleted, clearedKeys }
+   */
+  saveCostCenters(items, pinned, by = '') {
+    return this.tx(() => {
+      const cur = this.costCenterConfig(), now = Date.now();
+      const existing = new Set([...cur.items, ...cur.unlisted]);
+      const froms = new Set(items.map(i => i.from).filter(Boolean));
+      const renames = items.filter(i => i.from && i.from !== i.name);
+      const deleted = [...existing].filter(n => !froms.has(n));
+      let clearedKeys = 0;
+      for (const n of deleted) clearedKeys += Number(this.q("UPDATE key_tags SET cost_center = '', updated_at = ?, updated_by = ? WHERE cost_center = ?").run(now, by, n).changes || 0);
+      renames.forEach((r, i) => this.q('UPDATE key_tags SET cost_center = ?, updated_at = ?, updated_by = ? WHERE cost_center = ?').run(`\u0000cc-rename-${i}`, now, by, r.from));
+      renames.forEach((r, i) => this.q('UPDATE key_tags SET cost_center = ? WHERE cost_center = ?').run(r.name, `\u0000cc-rename-${i}`));
+      // 成本中心、负责人、备注都为空的标签行没有意义（与 setKeyTag 一致删除）
+      if (deleted.length) this.q("DELETE FROM key_tags WHERE COALESCE(cost_center, '') = '' AND COALESCE(owner, '') = '' AND COALESCE(note, '') = ''").run();
+      if (renames.length || deleted.length) {
+        // Map + Object.fromEntries：名为 __proto__ 等的成本中心作为普通键处理，不会改动对象原型
+        const b = this.budgets(), map = new Map(renames.map(r => [r.from, r.name])), del = new Set(deleted), next = new Map();
+        for (const [k, v] of Object.entries(b.costCenters)) if (k === NO_CC || !del.has(k)) next.set(map.get(k) ?? k, v);
+        this.setSetting('budgets', { ...b, costCenters: Object.fromEntries(next) });
+      }
+      this.setSetting('costCenters', { items: items.map(i => i.name), pinned: pinned || '' });
+      return { added: items.filter(i => !i.from).length, renamed: renames.length, deleted: deleted.length, clearedKeys };
+    });
+  }
   setKeyTag(id, { costCenter = '', owner = '', note = '' }, by = '') {
     // 截断时不切开表情等代理对（否则保存的是孤立的半个字符，页面、报表与邮件中显示为乱码）
     // 截断后再去掉末尾空白：在第 n 个字符处截断可能正好留下空格（成本中心名称与预算按名称匹配，不能带不可见的尾随空白）
@@ -844,7 +901,7 @@ export class Store {
       (SELECT COALESCE(MAX(updated_at), 0) || ':' || COUNT(*) FROM api_keys) AS k,
       (SELECT COALESCE(MAX(updated_at), 0) || ':' || COUNT(*) FROM workspaces) AS w,
       (SELECT COALESCE(MAX(updated_at), 0) || ':' || COUNT(*) FROM key_tags) AS t,
-      (SELECT COALESCE(MAX(updated_at), 0) FROM settings WHERE k IN ('budgets', 'branding', 'data.rev')) AS s`).get();
+      (SELECT COALESCE(MAX(updated_at), 0) FROM settings WHERE k IN ('budgets', 'branding', 'data.rev', 'costCenters')) AS s`).get();
     return [r.b, r.c, r.m, r.u, r.k, r.w, r.t, r.s].join('|');
   }
   dataRange() {

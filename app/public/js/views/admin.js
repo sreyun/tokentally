@@ -433,12 +433,98 @@ function runSummary(r) {
 }
 
 /* ---------------- 预算管理 ---------------- */
+/**
+ * 成本中心管理（预算管理页顶部）：新增、改名、删除、调整顺序、置顶，点“保存成本中心”一次提交。
+ * 顺序即推送消息中“API Key 用量排名（按成本中心）”的标签页顺序（置顶的排在最前，综合排名固定在最后）。
+ * 每行记住原名称（from）：服务端据此区分改名与新增，原有名称没有提交即为删除
+ */
+const CC_RESERVED = new Set(['未分配成本中心', '综合排名', NO_CC]);
+function ccManager(box, cfg, onSaved) {
+  const counts = cfg.counts || {}, cnt = n => counts[n] || { keys: 0, tags: 0 };
+  let list = [...cfg.items.map(n => ({ name: n, from: n })), ...(cfg.unlisted || []).map(n => ({ name: n, from: n, unlisted: true }))].map(r => ({ ...r, ...cnt(r.from) }));
+  let removed = [], pin = list.find(r => r.from === cfg.pinned) || null, dirty = false;
+  const body = $('[data-cc-body]', box), foot = $('[data-cc-foot]', box);
+  const touch = () => { dirty = true; app.dirty = true; };
+  const draw = () => {
+    body.innerHTML = list.length ? `<div class="tbl-wrap" style="max-height:46vh"><table class="dt cc-mgr"><thead><tr><th style="width:48px">顺序</th><th>成本中心</th><th class="r" title="Key 列表中（未删除）设置为该成本中心的 Key 数">API Key</th><th style="width:56px">置顶</th><th style="width:150px">操作</th></tr></thead><tbody>
+      ${list.map((r, i) => `<tr class="${pin === r ? 'cc-pinned' : ''}"><td class="muted">${i + 1}</td>
+        <td><input class="inp sm" data-ccn="${i}" value="${esc(r.name)}" maxlength="40" aria-label="成本中心名称" style="width:100%;max-width:240px;min-width:110px">${!r.from ? '<span class="tag">新增</span>' : r.name.trim() !== r.from ? `<span class="tag warn" title="保存后同步改写使用它的 Key 与成本中心预算">原名：${esc(r.from)}</span>` : ''}${r.unlisted ? '<span class="tag" title="Key 标签中出现、但尚未加入列表；保存后加入">未登记</span>' : ''}</td>
+        <td class="r">${r.keys}</td>
+        <td><input type="radio" name="ccPin" data-ccp="${i}" ${pin === r ? 'checked' : ''} aria-label="置顶 ${esc(r.name)}"></td>
+        <td><button type="button" class="btn sm ghost" data-ccu="${i}" ${i ? '' : 'disabled'} title="上移" aria-label="上移">↑</button><button type="button" class="btn sm ghost" data-ccd="${i}" ${i < list.length - 1 ? '' : 'disabled'} title="下移" aria-label="下移">↓</button><button type="button" class="link danger" data-ccx="${i}">删除</button></td></tr>`).join('')}
+      </tbody></table></div><label class="chk" style="margin-top:8px"><input type="radio" name="ccPin" data-ccp="" ${pin ? '' : 'checked'}> 不置顶（按列表顺序，综合排名在最后）</label>`
+      : '<div class="nodata" style="padding:14px 0">还没有成本中心<span class="why" style="display:block;margin-top:6px">在右上角输入名称新增，或在“Key 分析 → 归属设置”中为 Key 指定成本中心。</span></div>';
+    const notes = [];
+    if (!cfg.configured && list.length) notes.push('尚未保存过成本中心列表：当前列表由 Key 的成本中心标签生成，推送消息中按用量从高到低排列；保存后按此顺序。');
+    if (removed.length) notes.push(`将删除：${removed.map(r => `${esc(r.from)}${r.tags ? `（${r.tags} 个 Key 将变为未分配）` : ''}`).join('、')} <button type="button" class="link" data-cc-undo>撤销删除</button>`);
+    if (dirty) notes.push('<span class="warn-text">成本中心有未保存的修改</span> · 点“保存成本中心”生效');
+    foot.innerHTML = notes.join('<br>');
+  };
+  draw();
+  box.addEventListener('input', e => { const i = e.target.closest('[data-ccn]'); if (!i) return; list[+i.dataset.ccn].name = i.value; touch(); });
+  box.addEventListener('change', e => {
+    if (e.target.closest('[data-ccn]')) return draw();
+    const p = e.target.closest('[data-ccp]'); if (!p) return;
+    pin = p.dataset.ccp === '' ? null : list[+p.dataset.ccp]; touch(); draw();
+  });
+  box.addEventListener('click', e => {
+    const b = e.target.closest('[data-ccu], [data-ccd], [data-ccx], [data-cc-undo]'); if (!b) return;
+    if (b.dataset.ccu != null || b.dataset.ccd != null) {
+      const i = +(b.dataset.ccu ?? b.dataset.ccd), j = b.dataset.ccu != null ? i - 1 : i + 1;
+      if (j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]]; touch(); draw();
+      box.querySelector(`[data-cc${b.dataset.ccu != null ? 'u' : 'd'}="${j}"]`)?.focus();
+    } else if (b.dataset.ccx != null) {
+      const at = +b.dataset.ccx, r = list[at];
+      list.splice(at, 1);
+      if (pin === r) pin = null;
+      if (r.from) removed.push({ ...r, at });
+      touch(); draw();
+    } else {
+      // 撤销删除：按删除的逆序放回原来的位置（不改变其余行的顺序）
+      for (const r of removed.reverse()) list.splice(Math.min(r.at, list.length), 0, r);
+      removed = []; touch(); draw();
+    }
+  });
+  const add = () => {
+    const inp = $('#ccNew', box), name = inp.value.trim();
+    if (!name) return inp.focus();
+    if (CC_RESERVED.has(name)) return toast(`“${name}”是保留名称，请换一个名称`, 'err');
+    if (list.some(r => r.name.trim() === name)) return toast(`成本中心“${name}”已在列表中`, 'err');
+    const back = removed.findIndex(r => r.from === name); // 刚删除又加回：恢复原来那一行（不清空其 Key 的成本中心）
+    if (back >= 0) { const r = removed.splice(back, 1)[0]; list.splice(Math.min(r.at, list.length), 0, { ...r, name }); }
+    else list.push({ name, from: '', keys: 0, tags: 0 });
+    inp.value = ''; touch(); draw(); inp.focus();
+  };
+  $('#ccAdd', box).onclick = add;
+  $('#ccNew', box).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  $('#ccSaveList', box).onclick = async e => {
+    const btn = e.currentTarget;
+    const items = list.map(r => ({ name: r.name.trim(), from: r.from || '' }));
+    const bad = items.find(r => !r.name || r.name.length > 40 || CC_RESERVED.has(r.name));
+    if (bad) return toast(!bad.name ? '成本中心名称不能为空' : bad.name.length > 40 ? `名称最多 40 个字符：${bad.name.slice(0, 40)}…` : `“${bad.name}”是保留名称，请换一个名称`, 'err', 4000);
+    const dup = items.find((r, i) => items.findIndex(x => x.name === r.name) !== i);
+    if (dup) return toast(`成本中心名称重复：${dup.name}`, 'err', 4000);
+    const cleared = removed.reduce((s, r) => s + (r.tags || 0), 0);
+    if (removed.length && !confirm(`将删除 ${removed.length} 个成本中心${cleared ? `，${cleared} 个 Key 的成本中心将清空为“未分配”` : ''}，相关的成本中心预算一并删除。确认保存？`)) return;
+    if (app.dirty && !dirty && !confirm('预算有未保存的修改，保存成本中心后页面会刷新，这些修改将丢失。继续？')) return;
+    btn.disabled = true;
+    try {
+      const r = await http('PUT', '/api/admin/cost-centers', { items, pinned: pin ? pin.name.trim() : '' });
+      app.dirty = false; dirty = false;
+      const x = r.result || {};
+      toast(`成本中心已保存（${items.length} 个${pin ? `，置顶 ${pin.name.trim()}` : ''}${x.added ? `，新增 ${x.added}` : ''}${x.renamed ? `，改名 ${x.renamed}` : ''}${x.deleted ? `，删除 ${x.deleted}` : ''}${x.clearedKeys ? `，${x.clearedKeys} 个 Key 变为未分配` : ''}）`, '', 4500);
+      onSaved();
+    } catch (ex) { toast('保存失败：' + ex.message, 'err', 5000); btn.disabled = false; }
+  };
+}
+
 async function budgets(el) {
   /*
    * 必须等账单与 Key 数据加载完成后再渲染：直接打开 / 刷新本页时，数据请求可能晚于本页返回，
    * 此时 Key 列表为空、预算为默认值，若直接保存会覆盖掉已保存的全部预算。预算本身从服务端重新读取（最新值）。
    */
-  const [{ alerts: al }, bd] = await Promise.all([http('GET', '/api/admin/settings'), http('GET', '/api/admin/budgets'), app.whenData()]);
+  const [{ alerts: al }, bd, ccCfg] = await Promise.all([http('GET', '/api/admin/settings'), http('GET', '/api/admin/budgets'), http('GET', '/api/admin/cost-centers'), app.whenData()]);
   if (!state.data) throw new Error('账单与 API Key 数据尚未加载成功。为避免覆盖已保存的预算，请刷新页面后再编辑。');
   const b = bd.budgets;
   state.budgets = { monthly: null, alertPct: 80, keys: {}, costCenters: {}, ...b };
@@ -475,6 +561,9 @@ async function budgets(el) {
   const ccOn = ccRows.some(r => r.id !== NO_CC || r.budget !== '');
   const ccLv = (cost, bud) => { const p = Number(bud) > 0 ? cost / Number(bud) * 100 : null; return p == null ? null : { p, cls: p >= 100 ? 'bad-text' : p >= (Number(state.budgets.alertPct) || 80) ? 'warn-text' : 'muted' }; };
   el.innerHTML = `<div class="bi">
+    <section class="panel c12" id="ccMgr"><div class="panel-h"><h3>成本中心</h3>${help('列表顺序即飞书等推送消息中“API Key 用量排名（按成本中心）”的标签页顺序：置顶的成本中心排在最前，其余按列表顺序，“未分配成本中心”与“综合排名”固定在最后。改名会同步改写使用它的 Key 与成本中心预算；删除后这些 Key 变为未分配成本中心，其预算一并删除。在“Key 分析 → 归属设置”中输入的新名称会自动加入列表末尾。')}<span class="sub">决定推送消息中用量排名标签页的顺序与置顶</span>
+      <div class="actions"><input class="inp sm" id="ccNew" maxlength="40" placeholder="新增成本中心名称" aria-label="新增成本中心名称" style="width:180px"><button class="btn sm" type="button" id="ccAdd">${icon('plus')}新增</button><button class="btn sm primary" type="button" id="ccSaveList">保存成本中心</button></div></div>
+      <div data-cc-body></div><div class="panel-foot" data-cc-foot></div></section>
     <section class="panel c4"><div class="panel-h"><h3>月度总预算</h3>${help('预算按自然月的应付金额（税前，多云合计）计算。设置后在成本概览显示使用率与月末预测，并在超出或预计超出时给出提醒。')}</div>
       <form id="bForm" class="form-grid" style="grid-template-columns:1fr">
         <label class="field"><span>月度总预算（元）</span><input class="inp" type="number" min="0" step="0.01" name="monthly" value="${b.monthly ?? ''}" placeholder="不设置"></label>
@@ -491,6 +580,8 @@ async function budgets(el) {
       <div class="actions"><button class="btn sm" id="fill" title="为当前列表中未设置预算的 Key 按上月费用 × 1.2 填入建议值（取整到元）">按上月 ×1.2 填充空白</button><button class="btn sm" id="clear" title="清空当前列表中 Key 的预算输入">清空</button><button class="btn sm primary" id="saveB">保存</button></div></div>
       <div class="row bud-tools" id="bTools"></div>
       <div id="bTbl"></div><div class="panel-foot" id="bDirty"></div></section></div>`;
+  // 成本中心保存后（改名 / 删除会改写 Key 标签与成本中心预算）重新加载数据并重绘本页
+  ccManager($('#ccMgr', el), ccCfg, () => refresh(el, async () => { await app.reload(); await budgets(el); }));
   const bt = table('budgets', $('#bTbl', el), {
     sort: 'last', pageSize: 0, maxHeight: '60vh', caption: 'API Key 预算', empty: '没有符合条件的 API Key',
     columns: [
@@ -625,7 +716,10 @@ function cardPreview(r) {
       return `<i style="height:${Math.max(2, tot(d) / max * 100).toFixed(1)}%;background:${color(segs[0])}" title="${esc(d)} · ${segs.map(v => `${segs.length > 1 ? esc(v.k) + ' ' : ''}${esc(num(v.v))}`).join(' · ')}${unit}">${segs.length > 1 ? segs.slice().reverse().map(v => `<span style="flex:${Math.max(0, v.v)};background:${color(v)}"></span>`).join('') : ''}</i>`;
     }).join('')}</div>`;
   };
-  const secs = (d.sections || []).filter(s => s.rows?.length || s.items?.length).map(s => `<div class="fc-sec">${esc(s.title)}${s.note ? `<span class="fc-sub">${esc(s.note)}</span>` : ''}</div>${s.rows?.length ? `<div class="fc-rows">${s.head ? `<div class="fc-head"><em></em><span>${esc(s.head[0])}</span><b>${esc(s.head[1])}</b><small>${esc(s.head[2] || '')}</small></div>` : ''}${s.rows.map((x, i) => `<div><em>${i + 1}</em><span>${esc(x.name)}${x.sub?.text ? `<i class="fc-rsub ${TXT[x.sub.level] || ''}">${esc(x.sub.text)}</i>` : ''}</span><b>${esc(x.value)}</b><small>${esc(x.share || '')}</small></div>`).join('')}</div>` : s.items.map(i => `<div class="fc-item"><span class="pill ${TONE[i.level] || 'info'}">${esc(i.tag || '提示')}</span> ${md(i.text)}</div>`).join('')}`).join('');
+  const rowsHtml = (s, rows) => `<div class="fc-rows">${s.head ? `<div class="fc-head"><em></em><span>${esc(s.head[0])}</span><b>${esc(s.head[1])}</b><small>${esc(s.head[2] || '')}</small></div>` : ''}${rows.map((x, i) => `<div><em>${i + 1}</em><span>${esc(x.name)}${x.sub?.text ? `<i class="fc-rsub ${TXT[x.sub.level] || ''}">${esc(x.sub.text)}</i>` : ''}</span><b>${esc(x.value)}</b><small>${esc(x.share || '')}</small></div>`).join('')}</div>`;
+  // 按成本中心分页的用量排名：与飞书卡片一样每页一个折叠面板，第一页展开（飞书没有标签页组件，点标题切换查看）
+  const tabsHtml = s => `<div class="fc-tabs">${s.tabs.map((t, i) => `<details class="fc-tab" ${i === 0 ? 'open' : ''}><summary><b>${esc(t.name)}</b><span class="fc-sub">${esc(t.value)}${t.overall ? '' : ` · 占 ${esc(t.share)}`}${t.pinned ? ' · 置顶' : ''}</span></summary>${t.rows.length ? rowsHtml(s, t.rows) : '<div class="fc-note">本期无用量</div>'}${t.more ? `<div class="fc-note">另有 ${t.more} 个 Key 未显示</div>` : ''}</details>`).join('')}</div>`;
+  const secs = (d.sections || []).filter(s => s.rows?.length || s.items?.length || s.tabs?.length).map(s => `<div class="fc-sec">${esc(s.title)}${s.note ? `<span class="fc-sub">${esc(s.note)}</span>` : ''}</div>${s.tabs?.length ? tabsHtml(s) : s.rows?.length ? rowsHtml(s, s.rows) : s.items.map(i => `<div class="fc-item"><span class="pill ${TONE[i.level] || 'info'}">${esc(i.tag || '提示')}</span> ${md(i.text)}</div>`).join('')}`).join('');
   return `<div class="fc"><div class="fc-h"><div><b>${esc(r.title)}</b>${tags}</div>${r.empty ? '<span class="pill neutral">无费用，定时发送时将跳过</span>' : ''}</div>
     <div class="fc-b">${panel(d.usage)}${panel(d.kpis)}${(d.notes || []).map(n => `<div class="fc-note">${esc(n)}</div>`).join('')}${chart(d.tokenChart)}${chart(d.chart)}${secs}</div>
     <div class="fc-f muted">飞书卡片预览 · 钉钉 / 企业微信 / 邮件为文本消息，内容相同</div></div>`;

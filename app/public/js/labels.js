@@ -11,7 +11,7 @@ export const ACT = {
   'aliyun.ak.update': '更新阿里云 AccessKey', 'aliyun.ak.update.fail': '更新 AccessKey 验证失败', 'aliyun.ak.update.lock': '更新 AccessKey 多次验证失败', 'aliyun.ak.bootstrap': '导入阿里云 AccessKey', 'aliyun.test': '测试阿里云连接',
   'aliyun.calls.secret': '修改调用次数 Prometheus 地址 / 认证', 'aliyun.calls.secret.fail': '修改 Prometheus 认证验证失败', 'aliyun.calls.secret.lock': '修改 Prometheus 认证多次验证失败', 'aliyun.calls.sync': '同步阿里云调用次数',
   'tencent.key.update': '更新腾讯云密钥', 'tencent.key.update.fail': '更新腾讯云密钥验证失败', 'tencent.key.update.lock': '更新腾讯云密钥多次验证失败', 'tencent.key.bootstrap': '导入腾讯云密钥', 'tencent.test': '测试腾讯云连接',
-  'sync.trigger': '触发同步', 'budgets.update': '修改预算', 'keytags.update': '修改成本中心 / 负责人', 'alert.update': '修改告警设置', 'alert.test': '发送测试消息', 'alert.test.fail': '测试消息发送失败',
+  'sync.trigger': '触发同步', 'budgets.update': '修改预算', 'keytags.update': '修改成本中心 / 负责人', 'costcenters.update': '修改成本中心列表', 'alert.update': '修改告警设置', 'alert.test': '发送测试消息', 'alert.test.fail': '测试消息发送失败',
   'alert.sent': '告警 / 报表已发送', 'alert.report.send': '手动发送报表', 'backup.create': '创建备份', 'backup.download': '下载备份', 'backup.download.fail': '下载备份验证失败', 'backup.download.lock': '下载备份多次验证失败', 'demo.clear': '清除演示数据', 'share.create': '生成分享链接', 'share.revoke': '撤销分享链接',
   'network.update': '修改客户端 IP 来源', 'network.update.fail': '修改客户端 IP 来源验证失败', 'network.update.lock': '修改客户端 IP 来源多次验证失败', 'user.unlock.cli': '命令行解除锁定',
   'smtp.update': '修改邮件服务器（SMTP）', 'smtp.update.fail': '修改邮件服务器验证失败', 'smtp.update.lock': '修改邮件服务器多次验证失败', 'smtp.test': '发送测试邮件', 'smtp.test.fail': '测试邮件发送失败',
@@ -77,6 +77,7 @@ const DESC = {
   'aliyun.calls.secret': d => [['Prometheus 地址', d.url || '（未设置）']],
   'budgets.update': d => [['月度总预算', d.monthly == null ? '未设置' : money(d.monthly)], d.alertPct != null && ['预警阈值', `${d.alertPct}%`], d.keyBudgets != null && ['API Key 预算', `${d.keyBudgets} 个`], d.ccBudgets != null && ['成本中心预算', `${d.ccBudgets} 个`]],
   'keytags.update': d => [['Key 数量', `${d.count ?? (d.keys || []).length} 个`], d.keys?.length && ['涉及', list(d.keys.slice(0, 5), keyName) + ((d.count || d.keys.length) > 5 ? ` 等 ${d.count || d.keys.length} 个` : '')]],
+  'costcenters.update': d => [['成本中心', `${d.count ?? 0} 个`], ['置顶', d.pinned || '无'], (d.added || d.renamed || d.deleted) && ['变更', [d.added && `新增 ${d.added} 个`, d.renamed && `改名 ${d.renamed} 个`, d.deleted && `删除 ${d.deleted} 个`].filter(Boolean).join('，')], d.clearedKeys && ['清空成本中心的 Key', `${d.clearedKeys} 个`]],
   'alert.update': d => [
     ['通知渠道', (d.channels || []).length ? d.channels.map(c => `${c.name}（${CH_TYPE[c.type] || c.type}${c.enabled ? '' : '，已停用'}${c.scope ? `，范围：${c.scope.type === 'key' ? 'API Key' : '业务空间'} ${c.scope.n} 个` : ''}）：${list(c.events, e => EVENT[e] || e) || '未订阅事件'}`).join('；') : '无'],
     d.rules && ['预算规则', list(Object.keys(d.rules).filter(k => d.rules[k]), k => RULE[k] || k) || '全部关闭'],
@@ -117,7 +118,7 @@ export const OP_ACT = {
   'page.view': '访问页面', 'export.csv': '导出 CSV', 'export.print': '打印 / 导出 PDF', 'link.copy': '复制链接', 'drill.down': '下钻查看',
   'data.query': '查询账单数据', 'auth.login': '登录', 'auth.login.fail': '登录失败', 'auth.logout': '退出登录', 'account.password': '修改密码',
   'settings.update': '修改系统设置', 'provider.test': '测试云厂商连接', 'sync.trigger': '触发同步', 'calls.discover': '发现调用次数指标', 'calls.preview': '预览调用次数', 'calls.sync': '同步调用次数',
-  'budget.update': '修改预算', 'keytags.update': '修改成本中心 / 负责人', 'alert.update': '修改告警设置', 'alert.test': '发送测试消息', 'alert.report': '预览 / 发送报表',
+  'budget.update': '修改预算', 'keytags.update': '修改成本中心 / 负责人', 'costcenters.update': '修改成本中心列表', 'alert.update': '修改告警设置', 'alert.test': '发送测试消息', 'alert.report': '预览 / 发送报表',
   'smtp.update': '修改邮件服务器', 'smtp.test': '发送测试邮件', 'backup.create': '创建备份', 'backup.download': '下载备份', 'network.update': '修改客户端 IP 来源',
   'user.create': '创建用户', 'user.update': '修改用户', 'user.delete': '删除用户', 'access.denied': '无权限访问', 'oplog.throttled': '操作上报过于频繁', 'share.view': '打开分享链接', 'share.create': '生成分享链接', 'share.revoke': '撤销分享链接',
 };

@@ -23,7 +23,7 @@ import { ShareService, filterData, SHARE_DAYS } from './share.mjs';
 import { scopePredicate } from './overview-mail.mjs';
 import { loadMasterKey, hashPassword, verifyPassword, burnPasswordCheck, checkPasswordPolicy, randomPassword, maskId, sha256 } from './crypto.mjs';
 
-const VERSION = '1.10.14';
+const VERSION = '1.10.15';
 
 /* ===================================================================
  * 系统日志：所有运行日志同时输出到控制台并写入数据库（system_log，保留 SYSTEM_LOG_DAYS 天），
@@ -570,6 +570,8 @@ function getData(url, dv = store.dataVersion()) {
     // 只出现在账单中的 Key（如首次同步前已删除）也可以设置成本中心 / 负责人：单独返回其标签，前端补到账单生成的 Key 上
     extraTags: [...tags.values()].filter(t => !known.has(t.api_key_id)).map(t => ({ apiKeyId: t.api_key_id, costCenter: t.cost_center || '', owner: t.owner || '', note: t.note || '' })),
     keyActivity: keyActivityCached(dv, today), budgets: store.budgets(), providers: sync.configured(),
+    // 成本中心列表（顺序与置顶）：归属设置的候选项按此顺序排列
+    costCenters: (c => ({ items: c.items, pinned: c.pinned, configured: c.configured }))(store.costCenterConfig()),
   };
   if (mode === 'month') {
     const cycle = url.searchParams.get('cycle') || today.slice(0, 7);
@@ -1284,8 +1286,51 @@ route('PUT', '/api/admin/key-tags', async (req, res, ctx) => {
       out[id] = store.setKeyTag(id, { costCenter: it.costCenter, owner: it.owner, note: it.note }, ctx.user.username);
     }
   });
-  store.audit(ctx.user.username, ctx.ip, 'keytags.update', { count: items.length, keys: Object.keys(out).slice(0, 20) });
+  // 输入了列表之外的新成本中心：追加到成本中心配置末尾（推送消息的标签页随之出现）
+  const added = store.addCostCenters(Object.values(out).map(t => t?.costCenter).filter(Boolean));
+  store.audit(ctx.user.username, ctx.ip, 'keytags.update', { count: items.length, keys: Object.keys(out).slice(0, 20), ...(added ? { costCentersAdded: added } : {}) });
   return json(req, res, 200, { ok: true, tags: out });
+}, { admin: true });
+
+/*
+ * 成本中心配置：列表顺序即推送消息中“按成本中心”用量排名的标签页顺序，可置顶一个（综合排名固定在最后）。
+ * 改名同步 Key 标签与成本中心预算；删除时使用它的 Key 变为未分配成本中心、预算随之删除
+ */
+const ccOut = () => {
+  const cfg = store.costCenterConfig(), counts = store.costCenterKeyCounts();
+  const names = [...cfg.items, ...cfg.unlisted];
+  // Object.fromEntries：名为 __proto__ 等的成本中心作为普通键返回
+  return { ...cfg, counts: Object.fromEntries(names.map(n => [n, counts.get(n) || { keys: 0, tags: 0 }])), unassigned: store.keyTagCounts() };
+};
+route('GET', '/api/admin/cost-centers', async (req, res) => json(req, res, 200, ccOut()), { admin: true });
+route('PUT', '/api/admin/cost-centers', async (req, res, ctx) => {
+  const b = await readJson(req, 256 * 1024);
+  if (!obj(b) || !Array.isArray(b.items)) throw new HttpError(400, '成本中心配置格式不正确');
+  if (b.items.length > MAX_CC_BUDGETS) throw new HttpError(400, `成本中心最多 ${MAX_CC_BUDGETS} 个`);
+  const cfg = store.costCenterConfig(), existing = new Set([...cfg.items, ...cfg.unlisted]);
+  const items = [], names = new Set(), froms = new Set();
+  for (const it of b.items) {
+    if (!obj(it) || typeof it.name !== 'string') throw new HttpError(400, '成本中心条目格式不正确');
+    const raw = it.name.trim(), name = ccKey(raw);
+    // 原有名称原样接受（旧版本保存的标签可能以半个表情结尾，规范化后会与标签对不上）
+    const keep = it.from === it.name && existing.has(it.name);
+    if (!keep && (!name || name.length < raw.length)) throw new HttpError(400, `成本中心名称无效（1-40 个字符）：${cut(raw, 40) || '（空）'}`);
+    const final = keep ? it.name : name;
+    if (final === NO_CC || final === '未分配成本中心' || final === '综合排名') throw new HttpError(400, `“${final === NO_CC ? NO_CC : final}”是保留名称，请换一个名称`);
+    if (names.has(final)) throw new HttpError(400, `成本中心名称重复：${final}`);
+    let from = '';
+    if (it.from != null && it.from !== '') {
+      if (typeof it.from !== 'string' || !existing.has(it.from)) throw new HttpError(400, `成本中心“${cut(String(it.from), 40)}”已不存在，请刷新页面后再保存`);
+      if (froms.has(it.from)) throw new HttpError(400, `成本中心“${it.from}”出现了两次，请刷新页面后再保存`);
+      froms.add(it.from); from = it.from;
+    }
+    names.add(final); items.push({ name: final, from });
+  }
+  const pinned = typeof b.pinned === 'string' ? b.pinned : '';
+  if (pinned && !names.has(pinned)) throw new HttpError(400, '置顶的成本中心不在列表中');
+  const r = store.saveCostCenters(items, pinned, ctx.user.username);
+  store.audit(ctx.user.username, ctx.ip, 'costcenters.update', { count: items.length, pinned: pinned || null, ...r });
+  return json(req, res, 200, { ...ccOut(), result: r });
 }, { admin: true });
 
 /* ---------------- 告警通知（多渠道） ---------------- */
@@ -1755,7 +1800,7 @@ const OPS = [ // [方法, 路径, 操作代码, 分类]
   ['PUT', /^\/api\/admin\/settings$/, 'settings.update', 'config'], ['POST', /^\/api\/admin\/test$/, 'provider.test', 'config'],
   ['POST', /^\/api\/admin\/sync$/, 'sync.trigger', 'sync'], ['POST', /^\/api\/admin\/aliyun-calls\/discover$/, 'calls.discover', 'config'],
   ['POST', /^\/api\/admin\/aliyun-calls\/preview$/, 'calls.preview', 'config'], ['POST', /^\/api\/admin\/aliyun-calls\/sync$/, 'calls.sync', 'sync'],
-  ['PUT', /^\/api\/admin\/budgets$/, 'budget.update', 'config'], ['PUT', /^\/api\/admin\/key-tags$/, 'keytags.update', 'config'],
+  ['PUT', /^\/api\/admin\/budgets$/, 'budget.update', 'config'], ['PUT', /^\/api\/admin\/key-tags$/, 'keytags.update', 'config'], ['PUT', /^\/api\/admin\/cost-centers$/, 'costcenters.update', 'config'],
   ['PUT', /^\/api\/admin\/alerts$/, 'alert.update', 'alert'], ['POST', /^\/api\/admin\/alerts\/test$/, 'alert.test', 'alert'], ['POST', /^\/api\/admin\/alerts\/report$/, 'alert.report', 'alert'],
   ['PUT', /^\/api\/admin\/smtp$/, 'smtp.update', 'alert'], ['POST', /^\/api\/admin\/smtp\/test$/, 'smtp.test', 'alert'],
   ['POST', /^\/api\/admin\/backups$/, 'backup.create', 'config'], ['POST', /^\/api\/admin\/backups\/download$/, 'backup.download', 'export'],
@@ -1775,6 +1820,7 @@ function opDescribe(action, req, ctx, b = req.jsonBody || {}) {
     case 'settings.update': case 'smtp.update': case 'network.update': case 'budget.update': case 'alert.update':
       return { target: null, detail: { fields: Object.keys(b).filter(k => !SECRET_KEY.test(k)).slice(0, 20), ...(action === 'network.update' ? { ipSource: ostr(b.ipSource, 10), hops: b.hops } : {}), ...(action === 'budget.update' ? { monthly: b.monthly ?? null, keys: b.keys && typeof b.keys === 'object' ? Object.keys(b.keys).length : 0, costCenters: b.costCenters && typeof b.costCenters === 'object' ? Object.keys(b.costCenters).length : 0 } : {}) } };
     case 'keytags.update': return { target: null, detail: { count: Array.isArray(b.items) ? b.items.length : 0 } };
+    case 'costcenters.update': return { target: null, detail: { count: Array.isArray(b.items) ? b.items.length : 0, pinned: ostr(b.pinned, 40) || undefined } };
     case 'backup.download': return { target: ostr(b.name, 120), detail: null };
     case 'share.create': return { target: ostr(b.title, 60) || (b.mode === 'range' ? `${ostr(b.from, 10)} ~ ${ostr(b.to, 10)}` : `账期 ${ostr(b.cycle, 7) || '本月'}`), detail: { days: b.days } };
     case 'share.revoke': return { target: b.all === true ? '全部有效链接' : ostr(b.id, 12), detail: null };

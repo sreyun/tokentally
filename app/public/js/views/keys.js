@@ -12,7 +12,8 @@ import { heatmap, dayCols, columnChart, rankList, divergingList, stackRank, segb
 export async function editTags(ids) {
   const keys = ids.map(id => keyObj(id)).filter(Boolean);
   if (!keys.length) return;
-  const ccList = uniq([...state.apiKeys.values()].map(k => k.costCenter).filter(Boolean)).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  // 候选成本中心：先按成本中心配置的顺序（系统管理 → 预算管理 → 成本中心），再补上 Key 标签中出现的其他名称
+  const ccList = uniq([...(state.costCenters.items || []), ...uniq([...state.apiKeys.values()].map(k => k.costCenter).filter(Boolean)).sort((a, b) => a.localeCompare(b, 'zh-CN'))]);
   const ownerList = uniq([...state.apiKeys.values()].map(k => k.owner).filter(Boolean)).sort((a, b) => a.localeCompare(b, 'zh-CN'));
   const single = keys.length === 1;
   const row = k => `<tr><td><b style="font-weight:600">${esc(keyShort(k.apiKeyId))}</b>${provTag(k.provider)}<span class="sub mono">${esc(k.apiKeyId)}</span></td>

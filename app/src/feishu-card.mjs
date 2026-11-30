@@ -101,10 +101,50 @@ function chartEl(c) {
 }
 
 /**
- * 生成卡片；内容超出上限时返回 null（调用方改用简洁卡片）。
- * doc：{ tags:[{text, level}], kpis / usage:[{label, value, sub, delta, tone}], notes:[], chart / tokenChart:{title, values, colors}, sections:[{title, rows|items}], items:[{text, body, tag, level}] }
+ * 按成本中心分页的排行（s.tabs）：飞书卡片没有标签页组件，每页渲染为一个折叠面板（collapsible_panel，飞书 7.9+，
+ * 纯客户端展开 / 收起，自定义机器人可用），第一页默认展开、其余收起，点击标题切换查看。
+ * 面板标题为“名称 + 合计用量 + 占比”。fit：{ lim 每页最多显示的 Key 数, max 最多显示的成本中心页数 }（卡片超出大小上限时由调用方逐步减少）；
+ * 成本中心页超出 max 时只显示前 max 页，综合排名仍在最后，并注明未显示的成本中心
  */
-export function feishuCard({ title, subtitle, level = 'info', doc = {}, footer, link, links = [], buttons = null, mentions, chart = true }) {
+function tabPanels(s, { lim, max }) {
+  const share = s.tabs.some(t => t.rows.some(r => r.share));
+  const cc = s.tabs.filter(t => !t.overall), shown = cc.slice(0, max), hidden = cc.slice(shown.length);
+  const panels = [...shown, ...s.tabs.filter(t => t.overall)].map((t, i) => {
+    const rows = t.rows.slice(0, lim), more = (t.more || 0) + (t.rows.length - rows.length);
+    const meta = `${safe(t.value)}${t.overall ? '' : ` · 占 ${safe(t.share)}`}${t.pinned ? ' · 置顶' : ''}`;
+    return {
+      tag: 'collapsible_panel', expanded: i === 0,
+      header: {
+        title: { tag: 'markdown', content: `**${safe(t.name)}**　${font('grey', meta)}` },
+        vertical_align: 'center', padding: '4px 0px 4px 8px',
+        icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '16px 16px' }, icon_position: 'right', icon_expanded_angle: -180,
+      },
+      border: { color: 'grey', corner_radius: '5px' }, vertical_spacing: '4px', padding: '4px 8px 8px 8px',
+      elements: rows.length
+        ? [...(s.head ? [headRow(s.head, share)] : []), ...rankRows(rows), ...(more ? [md(font('grey', `另有 ${more} 个 Key 未显示，请在系统中查看`), { text_size: 'notation' })] : [])]
+        : [md(font('grey', '本期无用量'), { text_size: 'notation' })],
+    };
+  });
+  if (hidden.length) panels.push(md(font('grey', `另有 ${hidden.length} 个成本中心未显示（${safe(hidden.slice(0, 5).map(t => t.name).join('、'))}${hidden.length > 5 ? ' 等' : ''}），请在系统中查看`), { text_size: 'notation' }));
+  return panels;
+}
+
+/**
+ * 生成卡片；内容超出上限时返回 null（调用方改用简洁卡片）。
+ * doc：{ tags:[{text, level}], kpis / usage:[{label, value, sub, delta, tone}], notes:[], chart / tokenChart:{title, values, colors}, sections:[{title, rows|items|tabs}], items:[{text, body, tag, level}] }
+ * 有按成本中心分页的排行时，超出大小上限先逐步减少每页显示的 Key 数（20 → 10 → 5 → 3），再减少显示的成本中心页数（15 → 10 → 6 → 3，
+ * 综合排名始终保留），仍超出才返回 null（调用方改用简洁卡片）
+ */
+const TAB_FITS = [[20, Infinity], [10, Infinity], [5, Infinity], [3, Infinity], [3, 15], [3, 10], [3, 6], [1, 6], [1, 3]].map(([lim, max]) => ({ lim, max }));
+export function feishuCard(opts) {
+  const tabbed = (opts.doc?.sections || []).some(s => s.tabs?.length);
+  for (const fit of tabbed ? TAB_FITS : [null]) {
+    const card = buildCard(opts, fit);
+    if (Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES) return card;
+  }
+  return null;
+}
+function buildCard({ title, subtitle, level = 'info', doc = {}, footer, link, links = [], buttons = null, mentions, chart = true }, fit) {
   const E = [];
   // 用量优先：Token 指标卡与 Token 趋势图排在费用之前
   if (doc.usage?.length) E.push(kpiPanel(doc.usage));
@@ -113,12 +153,13 @@ export function feishuCard({ title, subtitle, level = 'info', doc = {}, footer, 
   const at = mentions?.all ? '\n<at id=all></at>' : '';
   if (doc.items?.length) E.push(md(itemsMd(doc.items, 16000, at)));
   for (const c of chart ? [doc.tokenChart, doc.chart] : []) if (c?.values?.length >= 3) E.push(md(`**${safe(c.title)}**`), chartEl(c));
-  const secs = (doc.sections || []).filter(s => s.rows?.length || s.items?.length);
+  const secs = (doc.sections || []).filter(s => s.rows?.length || s.items?.length || s.tabs?.length);
   if (secs.length && E.length) E.push({ tag: 'hr' });
   for (const s of secs) {
     // 小标题后用灰色小字说明排序依据与占比的分母，避免把占比误读为涨跌幅
     E.push(md(`**${safe(s.title)}**${s.note ? `　${font('grey', safe(s.note))}` : ''}`));
-    if (s.rows?.length) { if (s.head) E.push(headRow(s.head, s.rows.some(r => r.share))); E.push(...rankRows(s.rows)); }
+    if (s.tabs?.length) E.push(...tabPanels(s, fit || TAB_FITS[0]));
+    else if (s.rows?.length) { if (s.head) E.push(headRow(s.head, s.rows.some(r => r.share))); E.push(...rankRows(s.rows)); }
     else E.push(md(itemsMd(s.items, 6000)));
   }
   if (at && !doc.items?.length) E.push(md(at.trim()));
@@ -130,8 +171,7 @@ export function feishuCard({ title, subtitle, level = 'info', doc = {}, footer, 
   if (subtitle) header.subtitle = { tag: 'plain_text', content: safe(subtitle) };
   const tags = (doc.tags || []).filter(t => t && t.text).slice(0, 3);
   if (tags.length) header.text_tag_list = tags.map(t => ({ tag: 'text_tag', text: { tag: 'plain_text', content: safe(t.text) }, color: COLOR[t.level] || 'blue' }));
-  const card = { msg_type: 'interactive', card: { config: { wide_screen_mode: true, enable_forward: true }, header, elements: E } };
-  return Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES ? card : null;
+  return { msg_type: 'interactive', card: { config: { wide_screen_mode: true, enable_forward: true }, header, elements: E } };
 }
 
 /**

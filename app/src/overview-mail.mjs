@@ -323,6 +323,8 @@ export function renderOverviewHtml(spec, { store, today, link = '', scope = null
       // Token 用量（报表消息中的用量指标与 Token 排行）
       tokens: cur.tokens, prevTokens: pv.tokens, tokIn: cur.tIn, tokOut: cur.tOut,
       tokenKeys: [...byKey.values()].filter(a => a.tokens > 0).sort((a, b) => b.tokens - a.tokens).slice(0, 5).map(a => ({ name: keyName(a.key), tokens: a.tokens })),
+      // 按 Key 的全部用量（限定范围的报表按成本中心分页排名使用）
+      tokenByKey: [...byKey.values()].filter(a => a.tokens > 0).map(a => ({ id: a.key, tokens: a.tokens })),
       tokenModels: [...byModel.values()].filter(a => a.tokens > 0).sort((a, b) => b.tokens - a.tokens).slice(0, 3).map(a => ({ name: a.key, tokens: a.tokens })) } };
 }
 
