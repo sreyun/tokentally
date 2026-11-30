@@ -188,19 +188,23 @@ const head = (kind, name, basis) => ({
   note: kind === 'delta' ? '按增加金额排序' : `按${kind === 'token' ? '用量' : '原价'}排序 · 占比 = 占${/^\d/.test(basis) ? ' ' : ''}${basis}`,
 });
 const rowLines = rows => rows.map((r, i) => `${i + 1}. ${r.name} ${r.value}${r.share ? `（占 ${r.share}）` : ''}${r.sub?.text ? `，${r.sub.text}` : ''}`);
-/** 文本消息中每个成本中心标签页最多列出的 Key 数（企业微信消息上限 4096 字节；飞书卡片按大小自动决定） */
-export const TAB_TEXT_ROWS = 5;
+/**
+ * 文本消息中综合排名最多列出的 Key 数：各成本中心页已列出全部产生用量的 Key，综合排名只列前若干个，避免消息重复一遍全部 Key
+ * （企业微信消息上限 4096 字节，超出时从末尾整行删减；飞书卡片按大小自动取舍）
+ */
+export const TAB_TEXT_OVERALL = 10;
 /** 标签页的标题行：“研发中心（1.23 B tokens，占 45.2%）”；综合排名不写占比（即全部） */
 const tabHead = t => `${t.name}（${t.value}${t.overall ? '' : `，占 ${t.share}`}）`;
 /** 标签页中未显示的 Key 数：本页没有列出的（超出每页上限）加上卡片 / 文本中进一步省略的 */
 export const tabMore = (t, shown) => (t.more || 0) + Math.max(0, t.rows.length - shown);
 /**
  * 结构化分节 → 文本行（钉钉 / 企业微信 / 邮件 / 通用 Webhook / 通知记录使用）。
- * 按成本中心分页的用量排名（tabs）没有标签页可切换：按页的顺序（置顶的成本中心 → 其余成本中心 → 综合排名）依次列出，每页最多 TAB_TEXT_ROWS 个 Key
+ * 按成本中心分页的用量排名（tabs）没有标签页可切换：按页的顺序（置顶的成本中心 → 其余成本中心 → 综合排名）依次列出，
+ * 成本中心页列出全部产生用量的 Key，综合排名列出前 TAB_TEXT_OVERALL 个
  */
 const sectionLines = sections => sections.flatMap(s => (s.tabs?.length
   ? ['', `#### ${s.title}${s.note ? `（${s.note}）` : ''}`, ...s.tabs.flatMap(t => {
-    const rows = t.rows.slice(0, TAB_TEXT_ROWS), more = tabMore(t, rows.length);
+    const rows = t.overall ? t.rows.slice(0, TAB_TEXT_OVERALL) : t.rows, more = tabMore(t, rows.length);
     return [`**${tabHead(t)}**`, ...(rows.length ? rowLines(rows) : ['本期无用量']), ...(more ? [`…另有 ${more} 个 Key 未列出`] : [])];
   })]
   : s.rows?.length ? ['', `#### ${s.title}${s.note ? `（${s.note}）` : ''}`, ...rowLines(s.rows)] : s.items?.length ? ['', `#### ${s.title}`, ...s.items.map(i => i.text)] : []));
@@ -723,9 +727,10 @@ export class AlertService {
    *  - 本期无用量的成本中心不单独成页，在说明中列出；置顶的成本中心无用量时仍排在最前并注明“本期无用量”（限定范围的渠道除外）
    *  - 置顶的名称已不在配置中（被删除）时按未置顶处理
    *  - 没有任何成本中心（没有配置、也没有 Key 设置成本中心）时返回 null：调用方沿用原来的“API Key Top 5”排行
-   * rows：[{ id, tokens }]；limit：每页最多保留的 Key 数（飞书卡片超出大小时进一步减少）
+   * rows：[{ id, tokens }]。原则上每页保留全部产生用量的 Key（limit 只是防止异常数据撑爆内存的上限）；
+   * 飞书卡片放不下时由卡片按“置顶 / 第一页完整优先”取舍，文本消息的综合排名只列前若干个
    */
-  ccTokenSection(title, rows, keys, total, basis, { limit = 20, scoped = false } = {}) {
+  ccTokenSection(title, rows, keys, total, basis, { limit = 1000, scoped = false } = {}) {
     const cfg = this.store.costCenterConfig(), tags = this.store.costCenterTags();
     if (!cfg.items.length && !cfg.unlisted.length) return null;
     const g = new Map();

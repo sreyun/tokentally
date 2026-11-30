@@ -102,16 +102,25 @@ function chartEl(c) {
 
 /**
  * 按成本中心分页的排行（s.tabs）：飞书卡片没有标签页组件，每页渲染为一个折叠面板（collapsible_panel，飞书 7.9+，
- * 纯客户端展开 / 收起，自定义机器人可用），第一页默认展开、其余收起，点击标题切换查看。
- * 面板标题为“名称 + 合计用量 + 占比”。fit：{ lim 每页最多显示的 Key 数, max 最多显示的成本中心页数 }（卡片超出大小上限时由调用方逐步减少）；
- * 成本中心页超出 max 时只显示前 max 页，综合排名仍在最后，并注明未显示的成本中心
+ * 纯客户端展开 / 收起，自定义机器人可用），第一页默认展开、其余收起，点击标题切换查看。表格组件（table）只能放在卡片根节点，不能放进折叠面板。
+ * fit：
+ *  - mode：rows = 与其他排行一致的对齐分栏（每行约 570 字节）；lines = 每行一条自成一体的文字（序号 · 名称 · 用量 · 占比，约 100 字节），
+ *    多行合为一个文本块：名称过长时只有该行折行，数值不会错位到别的行
+ *  - first：第一页（默认展开的页，通常是置顶的成本中心）最多显示的 Key 数；lim：其余成本中心页最多显示的 Key 数；
+ *    overall：综合排名最多显示的 Key 数（综合排名与各成本中心页重复，最先缩减；各成本中心页都完整时注明其余 Key 已在各页列出）
+ *  - max：最多显示的成本中心页数；超出时只显示前 max 页，综合排名仍在最后，并注明未显示的成本中心
  */
-function tabPanels(s, { lim, max }) {
+function tabPanels(s, { mode, first, lim, overall, max }) {
   const share = s.tabs.some(t => t.rows.some(r => r.share));
   const cc = s.tabs.filter(t => !t.overall), shown = cc.slice(0, max), hidden = cc.slice(shown.length);
+  const ccFull = !hidden.length && shown.every((t, i) => !t.more && t.rows.length <= (i === 0 ? first : lim));
   const panels = [...shown, ...s.tabs.filter(t => t.overall)].map((t, i) => {
-    const rows = t.rows.slice(0, lim), more = (t.more || 0) + (t.rows.length - rows.length);
+    const rows = t.rows.slice(0, t.overall ? overall : i === 0 ? first : lim), more = (t.more || 0) + (t.rows.length - rows.length);
+    const moreText = t.overall && ccFull ? `其余 ${more} 个 Key 已在上方各成本中心页中列出` : `另有 ${more} 个 Key 未显示，请在系统中查看`;
     const meta = `${safe(t.value)}${t.overall ? '' : ` · 占 ${safe(t.share)}`}${t.pinned ? ' · 置顶' : ''}`;
+    const body = mode === 'rows'
+      ? [...(s.head ? [headRow(s.head, share)] : []), ...rankRows(rows)]
+      : [md(rows.map((r, k) => `${font('grey', String(k + 1))}　${safe(r.name)}　**${safe(r.value)}**${r.share ? `　${font('grey', safe(r.share))}` : ''}`).join('\n'))];
     return {
       tag: 'collapsible_panel', expanded: i === 0,
       header: {
@@ -121,8 +130,8 @@ function tabPanels(s, { lim, max }) {
       },
       border: { color: 'grey', corner_radius: '5px' }, vertical_spacing: '4px', padding: '4px 8px 8px 8px',
       elements: rows.length
-        ? [...(s.head ? [headRow(s.head, share)] : []), ...rankRows(rows), ...(more ? [md(font('grey', `另有 ${more} 个 Key 未显示，请在系统中查看`), { text_size: 'notation' })] : [])]
-        : [md(font('grey', '本期无用量'), { text_size: 'notation' })],
+        ? [...body, ...(more ? [md(font('grey', moreText), { text_size: 'notation' })] : [])]
+        : [md(font('grey', more ? `共 ${more} 个 Key，消息长度有限未展开，请在系统中查看` : '本期无用量'), { text_size: 'notation' })],
     };
   });
   if (hidden.length) panels.push(md(font('grey', `另有 ${hidden.length} 个成本中心未显示（${safe(hidden.slice(0, 5).map(t => t.name).join('、'))}${hidden.length > 5 ? ' 等' : ''}），请在系统中查看`), { text_size: 'notation' }));
@@ -132,13 +141,29 @@ function tabPanels(s, { lim, max }) {
 /**
  * 生成卡片；内容超出上限时返回 null（调用方改用简洁卡片）。
  * doc：{ tags:[{text, level}], kpis / usage:[{label, value, sub, delta, tone}], notes:[], chart / tokenChart:{title, values, colors}, sections:[{title, rows|items|tabs}], items:[{text, body, tag, level}] }
- * 有按成本中心分页的排行时，超出大小上限先逐步减少每页显示的 Key 数（20 → 10 → 5 → 3），再减少显示的成本中心页数（15 → 10 → 6 → 3，
- * 综合排名始终保留），仍超出才返回 null（调用方改用简洁卡片）
+ * 有按成本中心分页的排行时，原则上显示每个成本中心下所有产生用量的 Key，尤其是置顶（默认展开的第一页）的成本中心。
+ * 自定义机器人消息约 30KB 的上限按以下顺序取舍，取第一个放得下的方案：
+ *  1. 对齐分栏、每页完整 → 2. 改为紧凑的逐行文字、每页完整 →
+ *  3. 先缩减与各成本中心页重复的综合排名（20 → 10 个）→ 4. 第一页保持完整，其余成本中心页依次减为 20 → 10 → 5 → 3 → 1 个，
+ *     再减少显示的成本中心页数（15 → 10 → 6 → 3），最后其余页只保留标题（合计用量与占比）→
+ *  5. 第一页本身超过上限（单个成本中心有数百个 Key）时才缩减第一页，并注明未显示的数量。
+ * 带趋势图的卡片（chart = true）只接受第一页完整的方案：放不下时返回 null，发送时改用不含趋势图的卡片——第一页的完整性优先于趋势图
  */
-const TAB_FITS = [[20, Infinity], [10, Infinity], [5, Infinity], [3, Infinity], [3, 15], [3, 10], [3, 6], [1, 6], [1, 3]].map(([lim, max]) => ({ lim, max }));
+const ALL = Infinity;
+const TAB_FITS = [
+  { mode: 'rows', first: ALL, lim: ALL, overall: ALL, max: ALL }, { mode: 'lines', first: ALL, lim: ALL, overall: ALL, max: ALL },
+  ...[20, 10].map(overall => ({ mode: 'lines', first: ALL, lim: ALL, overall, max: ALL })),
+  ...[20, 10, 5, 3, 1].map(lim => ({ mode: 'lines', first: ALL, lim, overall: Math.min(10, Math.max(lim, 3)), max: ALL })),
+  ...[15, 10, 6, 3].map(max => ({ mode: 'lines', first: ALL, lim: 1, overall: 3, max })),
+  { mode: 'lines', first: ALL, lim: 0, overall: 3, max: 6 }, { mode: 'lines', first: ALL, lim: 0, overall: 3, max: 3 },
+  ...[100, 50, 20, 10].map(first => ({ mode: 'lines', first, lim: 0, overall: 3, max: 3 })),
+];
 export function feishuCard(opts) {
-  const tabbed = (opts.doc?.sections || []).some(s => s.tabs?.length);
-  for (const fit of tabbed ? TAB_FITS : [null]) {
+  const tab = (opts.doc?.sections || []).find(s => s.tabs?.length);
+  if (!tab) { const card = buildCard(opts, null); return Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES ? card : null; }
+  const firstRows = tab.tabs[0].rows.length;
+  for (const fit of TAB_FITS) {
+    if (opts.chart !== false && fit.first < firstRows) return null;
     const card = buildCard(opts, fit);
     if (Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES) return card;
   }
