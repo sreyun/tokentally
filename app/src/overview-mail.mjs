@@ -325,6 +325,7 @@ export function renderOverviewHtml(spec, { store, today, link = '', scope = null
       tokenKeys: [...byKey.values()].filter(a => a.tokens > 0).sort((a, b) => b.tokens - a.tokens).slice(0, 5).map(a => ({ name: keyName(a.key), tokens: a.tokens })),
       // 按 Key 的全部用量（限定范围的报表按成本中心分页排名使用）
       tokenByKey: [...byKey.values()].filter(a => a.tokens > 0).map(a => ({ id: a.key, tokens: a.tokens })),
+      costByKey: [...byKey.values()].filter(a => a.cost > 0.005 || a.gross >= 0.005).map(a => ({ id: a.key, cost: a.cost, gross: a.gross })),
       tokenModels: [...byModel.values()].filter(a => a.tokens > 0).sort((a, b) => b.tokens - a.tokens).slice(0, 3).map(a => ({ name: a.key, tokens: a.tokens })) } };
 }
 

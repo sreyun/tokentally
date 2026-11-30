@@ -194,7 +194,7 @@ const rowLines = rows => rows.map((r, i) => `${i + 1}. ${r.name} ${r.value}${r.s
  */
 export const TAB_TEXT_OVERALL = 10;
 /** 标签页的标题行：“**研发中心**（1.23 B tokens，占 45.2%）”——只加粗名称，含 tokens 的数值不加粗；综合排名不写占比（即全部） */
-const tabHead = t => `**${t.name}**（${t.value}${t.overall ? '' : `，占 ${t.share}`}）`;
+const tabHead = t => `**${t.name}**（${t.value}${t.overall || !t.share ? '' : `，占 ${t.share}`}）`;
 /** 标签页中未显示的 Key 数：本页没有列出的（超出每页上限）加上卡片 / 文本中进一步省略的 */
 export const tabMore = (t, shown) => (t.more || 0) + Math.max(0, t.rows.length - shown);
 /**
@@ -205,7 +205,7 @@ export const tabMore = (t, shown) => (t.more || 0) + Math.max(0, t.rows.length -
 const sectionLines = sections => sections.flatMap(s => (s.tabs?.length
   ? ['', `#### ${s.title}${s.note ? `（${s.note}）` : ''}`, ...s.tabs.flatMap(t => {
     const rows = t.overall ? t.rows.slice(0, TAB_TEXT_OVERALL) : t.rows, more = tabMore(t, rows.length);
-    return [tabHead(t), ...(rows.length ? rowLines(rows) : ['本期无用量']), ...(more ? [`…另有 ${more} 个 Key 未列出`] : [])];
+    return [tabHead(t), ...(rows.length ? rowLines(rows) : [s.emptyText || '本期无用量']), ...(more ? [`…另有 ${more} 个 Key 未列出`] : [])];
   })]
   : s.rows?.length ? ['', `#### ${s.title}${s.note ? `（${s.note}）` : ''}`, ...rowLines(s.rows)] : s.items?.length ? ['', `#### ${s.title}`, ...s.items.map(i => i.text)] : []));
 /** 单位成本：每百万 tokens 的应付金额，写作“¥1.33 / M tokens” */
@@ -669,7 +669,7 @@ export class AlertService {
       const y = rows14.filter(r => r.day === day), pd = rows14.filter(r => r.day === pday);
       const yc = y.reduce((s, r) => s + r.cost, 0), pc = pd.reduce((s, r) => s + r.cost, 0), yt = y.reduce((s, r) => s + (r.tokens || 0), 0), pt = pd.reduce((s, r) => s + (r.tokens || 0), 0);
       const byKey = new Map(); for (const r of y) { const a = byKey.get(r.id) || byKey.set(r.id, { id: r.id, cost: 0, gross: 0, tokens: 0 }).get(r.id); a.cost += r.cost; a.gross += r.gross || 0; a.tokens += r.tokens || 0; }
-      const sections = tokFirst([{ title: '昨日费用 · API Key Top 5', rows: topRows([...byKey.values()], 5, r => this.keyName(r.id, keys), yc), ...head('cost', 'API Key', '范围内昨日总应付') }, this.ccTokenSection('昨日用量 · API Key 排名（按成本中心）', [...byKey.values()], keys, yt, '范围内昨日总用量', { scoped: true }) || tokSec('昨日用量 · API Key Top 5', tokRows([...byKey.values()], 5, r => this.keyName(r.id, keys), yt), 'API Key', '范围内昨日总用量')]);
+      const sections = tokFirst([this.ccSection('cost', '昨日费用 · API Key 排名（按成本中心）', [...byKey.values()], keys, yc, '范围内昨日总应付', { scoped: true }) || { title: '昨日费用 · API Key Top 5', rows: topRows([...byKey.values()], 5, r => this.keyName(r.id, keys), yc), ...head('cost', 'API Key', '范围内昨日总应付') }, this.ccSection('token', '昨日用量 · API Key 排名（按成本中心）', [...byKey.values()], keys, yt, '范围内昨日总用量', { scoped: true }) || tokSec('昨日用量 · API Key Top 5', tokRows([...byKey.values()], 5, r => this.keyName(r.id, keys), yt), 'API Key', '范围内昨日总用量')]);
       const hasTok = (st.tokens || 0) > 0 || rows14.some(r => (r.tokens || 0) > 0);
       const yo = offStats(y), zn = zeroNote(yo, true);
       // 范围内本月 Token 的输入输出比；昨日的缓存命中率与估算节省
@@ -698,7 +698,7 @@ export class AlertService {
     const vs = weekly ? '较前一周' : '较上月', pLbl = weekly ? '前一周' : '上月';
     const tRows = list => ({ rows: (list || []).map(x => ({ name: clean(x.name), value: `${tok(x.tokens)} tokens`, share: st.tokens ? pct(x.tokens / st.tokens * 100) : '' })) });
     const pb = weekly ? '范围内上周总' : `范围内 ${period} 总`, pl = weekly ? '上周' : `${period} `;
-    const sections = tokFirst([{ title: `${pl}费用 · API Key Top 5`, rows: rowsOf(st.topKeys), ...head('cost', 'API Key', pb + '应付') }, { title: `${pl}费用 · 模型 Top 3`, rows: rowsOf(st.topModels), ...head('cost', '模型', pb + '应付') }, this.ccTokenSection(`${pl}用量 · API Key 排名（按成本中心）`, st.tokenByKey || [], keys, st.tokens || 0, pb + '用量', { scoped: true }) || tokSec(`${pl}用量 · API Key Top 5`, tRows(st.tokenKeys), 'API Key', pb + '用量'), tokSec(`${pl}用量 · 模型 Top 3`, tRows(st.tokenModels), '模型', pb + '用量')]);
+    const sections = tokFirst([this.ccSection('cost', `${pl}费用 · API Key 排名（按成本中心）`, st.costByKey || [], keys, st.cost, pb + '应付', { scoped: true }) || { title: `${pl}费用 · API Key Top 5`, rows: rowsOf(st.topKeys), ...head('cost', 'API Key', pb + '应付') }, { title: `${pl}费用 · 模型 Top 3`, rows: rowsOf(st.topModels), ...head('cost', '模型', pb + '应付') }, this.ccSection('token', `${pl}用量 · API Key 排名（按成本中心）`, st.tokenByKey || [], keys, st.tokens || 0, pb + '用量', { scoped: true }) || tokSec(`${pl}用量 · API Key Top 5`, tRows(st.tokenKeys), 'API Key', pb + '用量'), tokSec(`${pl}用量 · 模型 Top 3`, tRows(st.tokenModels), '模型', pb + '用量')]);
     const hasTok = (st.tokens || 0) > 0 || (st.prevTokens || 0) > 0;
     const so = { gross: st.gross || 0, cost: st.cost, off: (st.gross || 0) - st.cost, zero: st.zeroDays || [] }, zn = zeroNote(so);
     // 范围内有消费的 API Key（按原价计）：本期与上期
@@ -723,43 +723,60 @@ export class AlertService {
   }
 
   /**
-   * API Key 用量排名按成本中心分页（飞书卡片中为一组折叠面板，第一个默认展开；文本消息依次列出）。
-   * 页的顺序：置顶的成本中心 → 其余成本中心（已保存成本中心配置时按配置顺序，未保存时按用量从高到低；
+   * API Key 排名按成本中心分页：用量排名（kind = token）与费用排名（kind = cost）同一逻辑。
+   * 飞书卡片中为一组折叠面板（第一个默认展开），文本消息依次列出。
+   * 页的顺序：置顶的成本中心 → 其余成本中心（已保存成本中心配置时按配置顺序，未保存时按用量 / 原价从高到低；
    * Key 标签中出现、但不在配置中的名称排在配置之后）→ 未分配成本中心 → 综合排名（固定在最后）。
-   *  - 归属：按 Key 当前的成本中心标签（与成本中心预算口径一致），未设置成本中心的 Key 与无 API Key 的用量计入“未分配成本中心”；
-   *    用量口径与原排行相同（rows 即原排行使用的按 Key 汇总的数据），各页合计等于综合排名的合计
-   *  - 本期无用量的成本中心不单独成页，在说明中列出；置顶的成本中心无用量时仍排在最前并注明“本期无用量”（限定范围的渠道除外）
+   *  - 归属：按 Key 当前的成本中心标签（与成本中心预算口径一致），未设置成本中心的 Key 与无 API Key 的用量 / 费用计入“未分配成本中心”；
+   *    统计口径与原排行相同（rows 即原排行使用的按 Key 汇总的数据），各页合计等于综合排名的合计
+   *  - 用量页按用量排序，数值为 tokens；费用页与原费用排行一致按优惠前原价排序、数值为应付，被优惠券 / 节省计划全额抵扣的 Key 注明“已全部抵扣”，
+   *    页标题为该成本中心的应付合计（全部被抵扣时注明原价）
+   *  - 原则上每页保留全部产生用量 / 费用的 Key（limit 只是防止异常数据撑爆内存的上限）；飞书卡片放不下时由卡片按“第一页完整优先”取舍
+   *  - 本期无用量 / 无费用的成本中心不单独成页，在说明中列出；置顶的成本中心本期无用量 / 无费用时仍排在最前并注明（限定范围的渠道除外）
    *  - 置顶的名称已不在配置中（被删除）时按未置顶处理
    *  - 没有任何成本中心（没有配置、也没有 Key 设置成本中心）时返回 null：调用方沿用原来的“API Key Top 5”排行
-   * rows：[{ id, tokens }]。原则上每页保留全部产生用量的 Key（limit 只是防止异常数据撑爆内存的上限）；
-   * 飞书卡片放不下时由卡片按“置顶 / 第一页完整优先”取舍，文本消息的综合排名只列前若干个
+   * rows：token 为 [{ id, tokens }]，cost 为 [{ id, cost, gross }]；total 为综合排名的合计（用量或应付）
    */
-  ccTokenSection(title, rows, keys, total, basis, { limit = 1000, scoped = false } = {}) {
+  ccSection(kind, title, rows, keys, total, basis, { limit = 1000, scoped = false } = {}) {
     const cfg = this.store.costCenterConfig(), tags = this.store.costCenterTags();
     if (!cfg.items.length && !cfg.unlisted.length) return null;
+    const isCost = kind === 'cost';
+    const used = r => (isCost ? r.cost > 0.005 || (r.gross || 0) >= 0.005 : (r.tokens || 0) > 0);
     const g = new Map();
     for (const r of rows) {
-      if (!((r.tokens || 0) > 0)) continue;
+      if (!used(r)) continue;
       const cc = (r.id && tags.get(r.id)) || NO_CC;
-      const e = g.get(cc) || g.set(cc, { tokens: 0, list: [] }).get(cc);
-      e.tokens += r.tokens; e.list.push(r);
+      const e = g.get(cc) || g.set(cc, { sum: 0, gross: 0, rank: 0, list: [] }).get(cc);
+      if (isCost) { e.sum += r.cost || 0; e.gross += r.gross || 0; e.rank += Math.max(r.gross || 0, r.cost || 0); } else { e.sum += r.tokens; e.rank += r.tokens; }
+      e.list.push(r);
     }
     const listed = cfg.configured ? cfg.items : [];
-    const rest = [...g.keys()].filter(k => k !== NO_CC && !listed.includes(k)).sort((a, b) => g.get(b).tokens - g.get(a).tokens || a.localeCompare(b, 'zh-CN'));
+    const rest = [...g.keys()].filter(k => k !== NO_CC && !listed.includes(k)).sort((a, b) => g.get(b).rank - g.get(a).rank || a.localeCompare(b, 'zh-CN'));
     let order = [...listed.filter(k => g.has(k)), ...rest];
     const pin = cfg.pinned && (g.has(cfg.pinned) || !scoped) ? cfg.pinned : '';
     if (pin) order = [pin, ...order.filter(k => k !== pin)];
     if (g.has(NO_CC)) order.push(NO_CC);
     const idle = scoped ? [] : cfg.items.filter(k => !g.has(k) && k !== pin);
     const nameOf = r => this.keyName(r.id, keys);
-    const page = (name, list, sum, extra = {}) => {
-      const used = list.filter(r => (r.tokens || 0) > 0);
-      return { name, value: `${tok(sum)} tokens`, share: pct(total ? sum / total * 100 : 0), rows: tokRows(used, limit, nameOf, sum).rows, more: Math.max(0, used.length - limit), ...extra };
+    const page = (name, list, sum, gross, extra = {}) => {
+      const u = list.filter(used);
+      const off = isCost && Math.abs(sum) < 0.005 && gross >= 0.005; // 全部被抵扣：标题写原价，不写占比
+      return {
+        name, rows: isCost ? topRows(u, limit, nameOf, sum) : tokRows(u, limit, nameOf, sum).rows, more: Math.max(0, u.length - limit),
+        value: isCost ? (off ? `${yuan(0)}（已全部抵扣，原价 ${yuan(gross)}）` : yuan(sum)) : `${tok(sum)} tokens`,
+        share: off || !(total > 0) ? '' : pct(sum / total * 100), ...extra,
+      };
     };
-    const tabs = order.map(k => page(ccLabel(k), g.get(k)?.list || [], g.get(k)?.tokens || 0, k === pin ? { pinned: true } : {}));
-    tabs.push(page('综合排名', rows, total, { overall: true }));
-    const idleNote = idle.length ? ` · 本期无用量：${idle.slice(0, 5).map(ccLabel).join('、')}${idle.length > 5 ? ` 等 ${idle.length} 个` : ''}` : '';
-    return { title, tabs, kind: 'token', head: ['API Key', '用量', '占比'], note: `按用量排序 · 标题为该成本中心合计与占${/^[0-9]/.test(basis) ? " " : ""}${basis}的比例，行内占比为占该成本中心用量${idleNote}` };
+    const tabs = order.map(k => page(ccLabel(k), g.get(k)?.list || [], g.get(k)?.sum || 0, g.get(k)?.gross || 0, k === pin ? { pinned: true } : {}));
+    const allGross = isCost ? rows.reduce((x, r) => x + (r.gross || 0), 0) : 0;
+    tabs.push(page('综合排名', rows, total, allGross, { overall: true }));
+    const none = isCost ? '本期无费用' : '本期无用量';
+    const idleNote = idle.length ? ` · ${none}：${idle.slice(0, 5).map(ccLabel).join('、')}${idle.length > 5 ? ` 等 ${idle.length} 个` : ''}` : '';
+    const sp = /^[0-9]/.test(basis) ? ' ' : '';
+    return {
+      title, tabs, kind: isCost ? 'cost' : 'token', emptyText: none, head: ['API Key', isCost ? '应付' : '用量', '占比'],
+      note: isCost ? `按原价排序 · 标题为该成本中心应付合计与占${sp}${basis}的比例，行内占比为占该成本中心应付${idleNote}` : `按用量排序 · 标题为该成本中心合计与占${sp}${basis}的比例，行内占比为占该成本中心用量${idleNote}`,
+    };
   }
 
   /* ---------- 名称 ---------- */
@@ -976,10 +993,10 @@ export class AlertService {
       const an = this.evaluateAnomaly(today);
       const byKeyY = sumBy(y, r => r.id).map(x => ({ id: x.k, cost: x.cost, gross: x.gross, tokens: x.tokens })), byModelY = this.store.dailyByModel(day, day);
       const sections = tokFirst([
-        { title: '昨日费用 · API Key Top 5', rows: topRows(byKeyY, 5, r => this.keyName(r.id, keys), yc), ...head('cost', 'API Key', '昨日总应付') },
+        this.ccSection('cost', '昨日费用 · API Key 排名（按成本中心）', byKeyY, keys, yc, '昨日总应付') || { title: '昨日费用 · API Key Top 5', rows: topRows(byKeyY, 5, r => this.keyName(r.id, keys), yc), ...head('cost', 'API Key', '昨日总应付') },
         { title: '异常提示', items: an.map(i => ({ text: i.text, tag: i.tag, level: i.level })) },
         { title: '昨日费用 · 模型 Top 3', rows: topRows(byModelY, 3, r => clean(r.model), yc), ...head('cost', '模型', '昨日总应付') },
-        this.ccTokenSection('昨日用量 · API Key 排名（按成本中心）', byKeyY, keys, yt, '昨日总用量') || tokSec('昨日用量 · API Key Top 5', tokRows(byKeyY, 5, r => this.keyName(r.id, keys), yt), 'API Key', '昨日总用量'),
+        this.ccSection('token', '昨日用量 · API Key 排名（按成本中心）', byKeyY, keys, yt, '昨日总用量') || tokSec('昨日用量 · API Key Top 5', tokRows(byKeyY, 5, r => this.keyName(r.id, keys), yt), 'API Key', '昨日总用量'),
         tokSec('昨日用量 · 模型 Top 3', tokRows(byModelY, 3, r => clean(r.model), yt), '模型', '昨日总用量'),
       ]);
       lines.push(...sectionLines(sections));
@@ -1016,10 +1033,10 @@ export class AlertService {
       const kc = sumBy(cur, r => r.id), ko = new Map(sumBy(old, r => r.id).map(x => [x.k, x.cost]));
       const up = kc.map(x => ({ id: x.k, d: x.cost - (ko.get(x.k) || 0) })).filter(x => x.d >= 1).sort((x, y) => y.d - x.d).slice(0, 3);
       const sections = tokFirst([
-        { title: '上周费用 · API Key Top 5', rows: topRows(kc.map(x => ({ id: x.k, cost: x.cost, gross: x.gross })), 5, r => this.keyName(r.id, keys), c), ...head('cost', 'API Key', '上周总应付') },
+        this.ccSection('cost', '上周费用 · API Key 排名（按成本中心）', kc.map(x => ({ id: x.k, cost: x.cost, gross: x.gross })), keys, c, '上周总应付') || { title: '上周费用 · API Key Top 5', rows: topRows(kc.map(x => ({ id: x.k, cost: x.cost, gross: x.gross })), 5, r => this.keyName(r.id, keys), c), ...head('cost', 'API Key', '上周总应付') },
         { title: '增长最快（较前一周）', rows: up.map(x => ({ name: this.keyName(x.id, keys), value: '+' + yuan(x.d) })), ...head('delta', 'API Key') },
         { title: '上周费用 · 模型 Top 3', rows: topRows(byModelW, 3, r => clean(r.model), c), ...head('cost', '模型', '上周总应付') },
-        this.ccTokenSection('上周用量 · API Key 排名（按成本中心）', kc.map(x => ({ id: x.k, tokens: x.tokens })), keys, ct, '上周总用量') || tokSec('上周用量 · API Key Top 5', tokRows(kc.map(x => ({ id: x.k, tokens: x.tokens })), 5, r => this.keyName(r.id, keys), ct), 'API Key', '上周总用量'),
+        this.ccSection('token', '上周用量 · API Key 排名（按成本中心）', kc.map(x => ({ id: x.k, tokens: x.tokens })), keys, ct, '上周总用量') || tokSec('上周用量 · API Key Top 5', tokRows(kc.map(x => ({ id: x.k, tokens: x.tokens })), 5, r => this.keyName(r.id, keys), ct), 'API Key', '上周总用量'),
         tokSec('上周用量 · 模型 Top 3', tokRows(byModelW, 3, r => clean(r.model), ct), '模型', '上周总用量'),
       ]);
       lines.push(...sectionLines(sections));
@@ -1066,10 +1083,10 @@ export class AlertService {
     const lines = [...lead(hasTok ? tokLine({ label: `${cycle} 账期用量`, t: ct, pt: ot, vs: '较上月', cost: c, gross: g, second: `日均 ${tok(ct / mdays)} tokens`, ratio: mr, cache: cm }) : null, `**${cycle} 账期应付 ${yuan(c)}**，较上月 ${chg(c, o)}，日均应付 ${yuan(c / mdays)}${offText({ gross: g, off: g - c })}`, unitText(c, g, ct)), ...(zn ? [zn] : []),
       ...(b.monthly ? [`月度预算 ${yuan(b.monthly)}，${c > b.monthly ? `超出 ${yuan(c - b.monthly)}` : `使用 ${pct(c / b.monthly * 100)}`}`] : []), ...(ps ? [ps] : []), ...(ccNote ? [ccNote] : [])];
     const sections = tokFirst([
-      { title: `${cycle} 费用 · API Key Top 5`, rows: topRows(sumBy(rows, r => r.id).map(x => ({ id: x.k, cost: x.cost, gross: x.gross })), 5, r => this.keyName(r.id, keys), c), ...head('cost', 'API Key', `${cycle} 总应付`) },
+      this.ccSection('cost', `${cycle} 费用 · API Key 排名（按成本中心）`, sumBy(rows, r => r.id).map(x => ({ id: x.k, cost: x.cost, gross: x.gross })), keys, c, `${cycle} 总应付`) || { title: `${cycle} 费用 · API Key Top 5`, rows: topRows(sumBy(rows, r => r.id).map(x => ({ id: x.k, cost: x.cost, gross: x.gross })), 5, r => this.keyName(r.id, keys), c), ...head('cost', 'API Key', `${cycle} 总应付`) },
       { title: `${cycle} 费用 · 按成本中心`, rows: cc.length > 1 || (cc[0] && cc[0].k !== NO_CC) ? topRows(cc, 6, r => ccLabel(r.k), c, ccSub) : [], ...head('cost', '成本中心', `${cycle} 总应付`) },
       { title: `${cycle} 费用 · 模型 Top 3`, rows: topRows(byModelM, 3, r => clean(r.model), c), ...head('cost', '模型', `${cycle} 总应付`) },
-      this.ccTokenSection(`${cycle} 用量 · API Key 排名（按成本中心）`, sumBy(rows, r => r.id).map(x => ({ id: x.k, tokens: x.tokens })), keys, ct, `${cycle} 总用量`) || tokSec(`${cycle} 用量 · API Key Top 5`, tokRows(sumBy(rows, r => r.id).map(x => ({ id: x.k, tokens: x.tokens })), 5, r => this.keyName(r.id, keys), ct), 'API Key', `${cycle} 总用量`),
+      this.ccSection('token', `${cycle} 用量 · API Key 排名（按成本中心）`, sumBy(rows, r => r.id).map(x => ({ id: x.k, tokens: x.tokens })), keys, ct, `${cycle} 总用量`) || tokSec(`${cycle} 用量 · API Key Top 5`, tokRows(sumBy(rows, r => r.id).map(x => ({ id: x.k, tokens: x.tokens })), 5, r => this.keyName(r.id, keys), ct), 'API Key', `${cycle} 总用量`),
       tokSec(`${cycle} 用量 · 模型 Top 3`, tokRows(byModelM, 3, r => clean(r.model), ct), '模型', `${cycle} 总用量`),
     ]);
     lines.push(...sectionLines(sections));

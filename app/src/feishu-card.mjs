@@ -55,15 +55,21 @@ const isTok = v => /tokens/.test(String(v));
  * 超支 / 达到预警阈值时着色），右栏为数值与占比（小号字、右对齐）；金额加粗，用量（含 tokens）不加粗。
  * 每行一个分栏，名称折行也不会错位；不再单独显示表头行（排序依据与占比口径写在小标题下方的说明中）
  */
+// 排行行的分栏只写必要的属性（默认水平间距、左栏默认顶部对齐）：两组按成本中心分页的排行共用约 30KB 的卡片上限，每行省下的字节决定能完整显示多少 Key
 function rankRows(rows) {
   return rows.map((r, i) => ({
-    tag: 'column_set', horizontal_spacing: 'small',
+    tag: 'column_set',
     columns: [
-      col(3, [md(`${font('grey', String(i + 1))}　${safe(r.name)}`), ...(r.sub?.text ? [md(font(COLOR[r.sub.level] || 'grey', safe(r.sub.text)), { text_size: 'notation' })] : [])]),
-      col(2, [md(`${isTok(r.value) ? safe(r.value) : `**${safe(r.value)}**`}${r.share ? `　${font('grey', safe(r.share))}` : ''}`, { text_align: 'right', text_size: 'notation' })]),
+      { tag: 'column', width: 'weighted', weight: 3, elements: [md(`${font('grey', String(i + 1))}　${safe(r.name)}`), ...(r.sub?.text ? [md(font(COLOR[r.sub.level] || 'grey', safe(r.sub.text)), { text_size: 'notation' })] : [])] },
+      { tag: 'column', width: 'weighted', weight: 2, vertical_align: 'center', elements: [md(`${isTok(r.value) ? safe(r.value) : `**${safe(r.value)}**`}${r.share ? `　${font('grey', safe(r.share))}` : ''}`, { text_align: 'right', text_size: 'notation' })] },
     ],
   }));
 }
+/**
+ * 紧凑的逐行文字排行（卡片放不下对齐分栏时使用；同一张卡片中的所有排行同时改用，保持一致）：
+ * 每行“序号 名称 数值 占比”，多行合为一个小号文本块，名称过长时只有该行折行，数值不会错位到别的行；费用行的补充说明（如“已全部抵扣”）接在行尾
+ */
+const rankLines = rows => md(rows.map((r, k) => `${k + 1}　${safe(r.name)}　${isTok(r.value) ? safe(r.value) : `**${safe(r.value)}**`}${r.share ? `　${font('grey', safe(r.share))}` : ''}${r.sub?.text ? `　${font(COLOR[r.sub.level] || 'grey', safe(r.sub.text))}` : ''}`).join('\n'), { text_size: 'notation' });
 /** 小标题 + 下方灰色小字说明（排行、图表共用：标题不带单位，单位与口径写在说明中） */
 const titled = (title, note) => [md(`**${safe(title)}**`), ...(note ? [md(font('grey', safe(note)), { text_size: 'notation' })] : [])];
 
@@ -112,10 +118,10 @@ function tabPanels(s, { mode, first, lim, overall, max }) {
     const rows = t.rows.slice(0, t.overall ? overall : i === 0 ? first : lim), more = (t.more || 0) + (t.rows.length - rows.length);
     const moreText = t.overall && ccFull ? `其余 ${more} 个 Key 已在上方各成本中心页中列出` : `另有 ${more} 个 Key 未显示，请在系统中查看`;
     // 面板标题只能用同一字号：用量写作“337.69 M”（单位见小标题说明），不写 tokens
-    const meta = `${safe(String(t.value).replace(/\s*tokens$/, ''))}${t.overall ? '' : ` · 占 ${safe(t.share)}`}${t.pinned ? ' · 置顶' : ''}`;
+    const meta = `${safe(String(t.value).replace(/\s*tokens$/, ''))}${t.overall || !t.share ? '' : ` · 占 ${safe(t.share)}`}${t.pinned ? ' · 置顶' : ''}`;
     const body = mode === 'rows'
       ? rankRows(rows)
-      : [md(rows.map((r, k) => `${font('grey', String(k + 1))}　${safe(r.name)}　${isTok(r.value) ? safe(r.value) : `**${safe(r.value)}**`}${r.share ? `　${font('grey', safe(r.share))}` : ''}`).join('\n'), { text_size: 'notation' })];
+      : [rankLines(rows)];
     return {
       tag: 'collapsible_panel', expanded: i === 0,
       header: {
@@ -126,7 +132,7 @@ function tabPanels(s, { mode, first, lim, overall, max }) {
       border: { color: 'grey', corner_radius: '5px' }, vertical_spacing: '4px', padding: '4px 8px 8px 8px',
       elements: rows.length
         ? [...body, ...(more ? [md(font('grey', moreText), { text_size: 'notation' })] : [])]
-        : [md(font('grey', more ? `共 ${more} 个 Key，消息长度有限未展开，请在系统中查看` : '本期无用量'), { text_size: 'notation' })],
+        : [md(font('grey', more ? `共 ${more} 个 Key，消息长度有限未展开，请在系统中查看` : s.emptyText || '本期无用量'), { text_size: 'notation' })],
     };
   });
   if (hidden.length) panels.push(md(font('grey', `另有 ${hidden.length} 个成本中心未显示（${safe(hidden.slice(0, 5).map(t => t.name).join('、'))}${hidden.length > 5 ? ' 等' : ''}），请在系统中查看`), { text_size: 'notation' }));
@@ -138,31 +144,48 @@ function tabPanels(s, { mode, first, lim, overall, max }) {
  * doc：{ tags:[{text, level}], kpis / usage:[{label, value, sub, delta, tone}], notes:[], chart / tokenChart:{title, values, colors}, sections:[{title, rows|items|tabs}], items:[{text, body, tag, level}] }
  * 有按成本中心分页的排行时，原则上显示每个成本中心下所有产生用量的 Key，尤其是置顶（默认展开的第一页）的成本中心。
  * 自定义机器人消息约 30KB 的上限按以下顺序取舍，取第一个放得下的方案：
- *  1. 对齐分栏、每页完整 → 2. 改为紧凑的逐行文字、每页完整 →
- *  3. 先缩减与各成本中心页重复的综合排名（20 → 10 个）→ 4. 第一页保持完整，其余成本中心页依次减为 20 → 10 → 5 → 3 → 1 个，
+ *  1. 对齐分栏、每页完整，放不下时先缩减与各成本中心页重复的综合排名（10 → 5 → 3 个），保持与其他排行一致的样式 →
+ *  2. 改为紧凑的逐行文字，同样先缩减综合排名 → 3. 第一页保持完整，其余成本中心页依次减为 20 → 10 → 5 → 3 → 1 个，
  *     再减少显示的成本中心页数（15 → 10 → 6 → 3），最后其余页只保留标题（合计用量与占比）→
- *  5. 第一页本身超过上限（单个成本中心有数百个 Key）时才缩减第一页，并注明未显示的数量。
- * 带趋势图的卡片（chart = true）只接受第一页完整的方案：放不下时返回 null，发送时改用不含趋势图的卡片——第一页的完整性优先于趋势图
+ *  4. 第一页本身超过上限（单个成本中心有数百个 Key）时才缩减第一页，并注明未显示的数量。
+ * 同一张卡片中的所有排行（成本中心面板与其他排行）使用同一种样式（对齐分栏或逐行文字）。
+ * 带趋势图的卡片（chart = true）只在不让排行降级时使用：第一页必须完整，且不含趋势图的卡片不能用更好的样式（对齐分栏）或让成本中心页更完整，
+ * 否则返回 null，发送时改用不含趋势图的卡片——排行的完整与一致优先于趋势图
  */
 const ALL = Infinity;
 const TAB_FITS = [
-  { mode: 'rows', first: ALL, lim: ALL, overall: ALL, max: ALL }, { mode: 'lines', first: ALL, lim: ALL, overall: ALL, max: ALL },
-  ...[20, 10].map(overall => ({ mode: 'lines', first: ALL, lim: ALL, overall, max: ALL })),
-  ...[20, 10, 5, 3, 1].map(lim => ({ mode: 'lines', first: ALL, lim, overall: Math.min(10, Math.max(lim, 3)), max: ALL })),
-  ...[15, 10, 6, 3].map(max => ({ mode: 'lines', first: ALL, lim: 1, overall: 3, max })),
-  { mode: 'lines', first: ALL, lim: 0, overall: 3, max: 6 }, { mode: 'lines', first: ALL, lim: 0, overall: 3, max: 3 },
-  ...[100, 50, 20, 10].map(first => ({ mode: 'lines', first, lim: 0, overall: 3, max: 3 })),
+  ...[ALL, 10, 5, 3].map(overall => ({ mode: 'rows', first: ALL, lim: ALL, overall, max: ALL })),
+  ...[ALL, 10, 5, 3].map(overall => ({ mode: 'lines', first: ALL, lim: ALL, overall, max: ALL })),
+  ...[20, 10, 5, 3, 1].map(lim => ({ mode: 'lines', first: ALL, lim, overall: Math.min(3, lim) || 1, max: ALL })),
+  ...[15, 10, 6, 3].map(max => ({ mode: 'lines', first: ALL, lim: 1, overall: 1, max })),
+  { mode: 'lines', first: ALL, lim: 0, overall: 0, max: 6 }, { mode: 'lines', first: ALL, lim: 0, overall: 0, max: 3 },
+  ...[100, 50, 20, 10].map(first => ({ mode: 'lines', first, lim: 0, overall: 0, max: 3 })),
 ];
 export function feishuCard(opts) {
-  const tab = (opts.doc?.sections || []).find(s => s.tabs?.length);
-  if (!tab) { const card = buildCard(opts, null); return Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES ? card : null; }
-  const firstRows = tab.tabs[0].rows.length;
-  for (const fit of TAB_FITS) {
-    if (opts.chart !== false && fit.first < firstRows) return null;
-    const card = buildCard(opts, fit);
-    if (Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES) return card;
+  const fits = card => Buffer.byteLength(JSON.stringify(card), 'utf8') <= FEISHU_BYTES;
+  const tabbed = (opts.doc?.sections || []).filter(s => s.tabs?.length);
+  if (!tabbed.length) { const card = buildCard(opts, null); return fits(card) ? card : null; }
+  const firstRows = Math.max(...tabbed.map(t => t.tabs[0].rows.length));
+  const pick = chart => {
+    for (const fit of TAB_FITS) {
+      if (chart && fit.first < firstRows) return null;
+      const card = buildCard({ ...opts, chart }, fit);
+      if (fits(card)) return { card, fit };
+    }
+    return null;
+  };
+  if (opts.chart === false) return pick(false)?.card || null;
+  const withChart = pick(true);
+  if (!withChart) return null;
+  // 趋势图不能让排行降级：不含趋势图时能用对齐分栏、或成本中心页更完整（只看成本中心页，不看与之重复的综合排名），就返回 null，
+  // 发送时改用不含趋势图的卡片
+  const rank = fit => [fit.mode === 'rows' ? 1 : 0, fit.first, fit.lim, fit.max];
+  const without = pick(false);
+  if (without) {
+    const a = rank(without.fit), b = rank(withChart.fit);
+    for (let k = 0; k < a.length; k++) { if (a[k] > b[k]) return null; if (a[k] < b[k]) break; }
   }
-  return null;
+  return withChart.card;
 }
 function buildCard({ title, subtitle, level = 'info', doc = {}, footer, link, links = [], buttons = null, mentions, chart = true }, fit) {
   const E = [];
@@ -179,7 +202,7 @@ function buildCard({ title, subtitle, level = 'info', doc = {}, footer, link, li
     // 小标题后用灰色小字说明排序依据与占比的分母，避免把占比误读为涨跌幅
     E.push(...titled(s.title, s.note));
     if (s.tabs?.length) E.push(...tabPanels(s, fit || TAB_FITS[0]));
-    else if (s.rows?.length) E.push(...rankRows(s.rows));
+    else if (s.rows?.length) E.push(...(fit?.mode === 'lines' ? [rankLines(s.rows)] : rankRows(s.rows)));
     else E.push(md(itemsMd(s.items, 6000)));
   }
   if (at && !doc.items?.length) E.push(md(at.trim()));
