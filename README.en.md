@@ -14,6 +14,8 @@ How much does each API key, each model and each team really spend? See it on one
 
 [简体中文](README.md) · English · [Deployment guide (zh)](docs/DEPLOYMENT.md) · [Changelog (zh)](CHANGELOG.md)
 
+[Live demo](https://token.demo.sreyun.com) · [Product page](https://www.sreyun.com/en/product/tokentally.html) · Made by [SREYUN](https://www.sreyun.com/en/)
+
 <img src="docs/images/overview.jpg" alt="TokenTally overview" width="100%">
 
 </div>
