@@ -1,9 +1,10 @@
 /**
- * 阿里云 OpenAPI 客户端（ACS3-HMAC-SHA256 / V3 签名），只开放本系统需要的只读接口。
- *  - ModelStudio 2026-02-10（ROA）：ListWorkspaces / ListApiKeys / GetApiKey / GetBillingOverview / GetBillingTrend
+ * 阿里云 OpenAPI 客户端（ACS3-HMAC-SHA256 / V3 签名），只开放本系统白名单内的接口。
+ *  - ModelStudio 2026-02-10（ROA）：ListWorkspaces / ListApiKeys / GetApiKey / ListModels / ListModelPermissions / UpdateApiKey / GetBillingOverview / GetBillingTrend
  *  - BssOpenApi 2017-12-14（RPC）：QueryBillOverview / DescribeInstanceBill
  */
 import crypto from 'node:crypto';
+import querystring from 'node:querystring';
 import { callLog, recordCall, summarize } from './calllog.mjs';
 
 export { callLog };
@@ -17,6 +18,9 @@ const PRODUCTS = {
       ListWorkspaces: ['GET', '/modelstudio/workspaces'],
       ListApiKeys: ['GET', '/modelstudio/apikeys'],
       GetApiKey: ['GET', '/modelstudio/apikeys/{apiKeyId}'],
+      ListModels: ['GET', '/modelstudio/models'],
+      ListModelPermissions: ['GET', '/modelstudio/models/permissions'],
+      UpdateApiKey: ['PUT', '/modelstudio/apikeys/{apiKeyId}', 'formData'],
       GetBillingOverview: ['GET', '/modelstudio/billing/overview'],
       GetBillingTrend: ['GET', '/modelstudio/billing/trend'],
     },
@@ -60,7 +64,27 @@ export function canonicalQuery(query) {
     .join('&');
 }
 
-export function sign({ method, host, path, query, action, version, accessKeyId, accessKeySecret, securityToken, date, nonce, body = '' }) {
+/** 与 @alicloud/gateway-pop 一致的 formData 扁平化编码（对象用 "." 连接，数组按 1-based 下标展开） */
+function flatForm(target, value, prefix = '') {
+  if (value == null) return;
+  if (Array.isArray(value)) {
+    const p = prefix ? prefix + '.' : '';
+    for (let i = 0; i < value.length; i++) flatForm(target, value[i], p + (i + 1));
+  } else if (typeof value === 'object') {
+    const p = prefix ? prefix + '.' : '';
+    for (const [k, v] of Object.entries(value)) flatForm(target, v, p + k);
+  } else if (prefix) {
+    target[prefix] = String(value);
+  }
+}
+export function toForm(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const target = {};
+  flatForm(target, obj);
+  return querystring.stringify(target);
+}
+
+export function sign({ method, host, path, query, action, version, accessKeyId, accessKeySecret, securityToken, date, nonce, body = '', contentType = '' }) {
   const payloadHash = sha256hex(body);
   const headers = {
     host,
@@ -70,6 +94,7 @@ export function sign({ method, host, path, query, action, version, accessKeyId, 
     'x-acs-signature-nonce': nonce,
     'x-acs-content-sha256': payloadHash,
   };
+  if (contentType) headers['content-type'] = contentType;
   if (securityToken) headers['x-acs-security-token'] = securityToken;
   const names = Object.keys(headers).sort();
   const canonicalHeaders = names.map(n => `${n}:${String(headers[n]).trim()}\n`).join('');
@@ -95,8 +120,11 @@ export function selfTest() {
     action: 'RunInstances', version: '2014-05-26', accessKeyId: 'YourAccessKeyId', accessKeySecret: 'YourAccessKeySecret',
     date: '2023-10-26T10:22:32Z', nonce: '3156853299f313e23d1673dc12e1703d',
   });
+  const formOk = toForm({ auth: { type: 'Custom', accessIps: ['1.2.3.4'], modelAccessScope: { allowAllModels: false, accessibleModels: ['qwen-plus', 'qwen-max'] } } })
+    === 'auth.type=Custom&auth.accessIps.1=1.2.3.4&auth.modelAccessScope.allowAllModels=false&auth.modelAccessScope.accessibleModels.1=qwen-plus&auth.modelAccessScope.accessibleModels.2=qwen-max';
   return r.hashedCanonicalRequest === '7ea06492da5221eba5297e897ce16e55f964061054b7695beedaac1145b1e259'
-    && r.signature === '06563a9e1b43f5dfe96b81484da74bceab24a1d853912eee15083a6f0f3283c0';
+    && r.signature === '06563a9e1b43f5dfe96b81484da74bceab24a1d853912eee15083a6f0f3283c0'
+    && formOk;
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -112,7 +140,7 @@ export class AliyunClient {
     this.msLast = 0; // 上一次百炼请求实际发出的时间
   }
 
-  async call(product, action, query = {}, attempt = 0) {
+  async call(product, action, query = {}, attempt = 0, bodyObj = null) {
     const p = PRODUCTS[product];
     const def = p && p.actions[action];
     if (!def) throw new Error(`接口不在白名单中: ${product}.${action}`);
@@ -123,7 +151,7 @@ export class AliyunClient {
       this.msNext = slot + MS_GAP_MS;
       while (Date.now() < slot) await sleep(slot - Date.now()); // 定时器可能提前触发（Windows 时钟精度），循环直到时间片开始
     }
-    const [method, pathTpl] = def;
+    const [method, pathTpl, reqBodyType] = def;
     const q = {};
     for (const [k, v] of Object.entries(query)) {
       if (v == null || v === '') continue;
@@ -131,10 +159,16 @@ export class AliyunClient {
     }
     const path = pathTpl.replace(/\{(\w+)\}/g, (_, n) => { const v = q[n]; delete q[n]; return percentEncode(v ?? ''); });
     const host = product === 'modelstudio' ? `modelstudio.${this.msRegion}.aliyuncs.com` : BSS_ENDPOINTS[this.bssSite];
+    let body = '', contentType = '';
+    if (bodyObj != null) {
+      if (reqBodyType === 'formData') { body = toForm(bodyObj); contentType = 'application/x-www-form-urlencoded'; }
+      else { body = JSON.stringify(bodyObj); contentType = 'application/json; charset=utf-8'; }
+    }
     const s = sign({
       method, host, path, query: q, action, version: p.version,
       accessKeyId: this.accessKeyId, accessKeySecret: this.accessKeySecret, securityToken: this.securityToken,
       date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), nonce: crypto.randomBytes(16).toString('hex'),
+      body, contentType,
     });
     const headers = { Accept: 'application/json', 'User-Agent': 'tokentally/1.2', Authorization: s.authorization };
     for (const [k, v] of Object.entries(s.headers)) if (k !== 'host') headers[k] = v;
@@ -146,16 +180,16 @@ export class AliyunClient {
       this.msLast = Date.now();
     }
     const t0 = Date.now();
-    const entry = { ts: t0, provider: 'aliyun', product, action, query: summarize(q), status: 0, ms: 0, ok: false, code: '', message: '', requestId: '' };
+    const entry = { ts: t0, provider: 'aliyun', product, action, query: summarize(bodyObj ? { ...q, _body: Object.keys(bodyObj).join(',') } : q), status: 0, ms: 0, ok: false, code: '', message: '', requestId: '' };
     this.calls++;
     let res, text;
     try {
-      res = await fetch(url, { method, headers, signal: AbortSignal.timeout(60_000) });
+      res = await fetch(url, { method, headers, ...(body ? { body } : {}), signal: AbortSignal.timeout(60_000) });
       text = await res.text();
     } catch (e) {
       Object.assign(entry, { ms: Date.now() - t0, code: 'NetworkError', message: e.cause?.code || e.message });
       recordCall(entry);
-      if (attempt < 2) { await sleep(1500 * (attempt + 1)); return this.call(product, action, query, attempt + 1); }
+      if (attempt < 2) { await sleep(1500 * (attempt + 1)); return this.call(product, action, query, attempt + 1, bodyObj); }
       throw new AliyunError(action, 0, 'NetworkError', entry.message);
     }
     // 非 JSON 响应（网关 / 代理返回的 HTML 错误页等）即使是 HTTP 200 也不能当成功：否则会被当作“空列表 / 无账单”入库
@@ -173,11 +207,20 @@ export class AliyunClient {
     if (!ok) {
       if ((/Throttling|ServiceUnavailable|InternalError|SystemBusy|BadResponse/i.test(entry.code) || res.status === 429 || res.status >= 500) && attempt < 4) {
         await sleep(1000 * 2 ** attempt + Math.random() * 500);
-        return this.call(product, action, query, attempt + 1);
+        return this.call(product, action, query, attempt + 1, bodyObj);
       }
       throw new AliyunError(action, res.status, entry.code, entry.message, entry.requestId);
     }
     return json;
+  }
+
+  getApiKey(apiKeyId) { return this.call('modelstudio', 'GetApiKey', { apiKeyId }); }
+  listModels() { return this.listAll('ListModels', {}, 'models'); }
+  listModelPermissions(workspaceId) { return this.listAll('ListModelPermissions', { workspaceId, authorizationScope: 'AUTHORIZED', modelAction: 'INFERENCE' }, 'list'); }
+  updateApiKey(apiKeyId, { auth, description } = {}) {
+    const q = { apiKeyId };
+    if (description != null) q.description = description;
+    return this.call('modelstudio', 'UpdateApiKey', q, 0, auth != null ? { auth } : null);
   }
 
   /** ModelStudio 分页（nextToken / maxResults） */

@@ -45,6 +45,243 @@ export async function editTags(ids) {
   if (saved) { toast(saved.count ? `已保存 ${saved.count} 个 Key 的归属信息` : '没有变化'); if (saved.count) await app.reload(); }
 }
 
+/** 单个或批量修改 API Key 模型授权（直接调用阿里云百炼 UpdateApiKey / 腾讯云 TokenHub ModifyApiKeyBindings） */
+export async function editModelAuth(ids) {
+  const candidates = (ids || []).map(id => keyObj(id)).filter(k => k && k.source === 'api');
+  if (!candidates.length) { toast('当前没有可授权的有效 API Key（已删除或仅在账单中出现的 Key 无法修改云端权限）', 'err'); return; }
+  const single = candidates.length === 1;
+  const provs = uniq(candidates.map(k => k.provider || 'aliyun'));
+  let curProv = provs[0];
+  let mode = 'replace';
+  let allowAll = single ? (candidates[0].authType === 'All' || !!candidates[0].allowAllModels) : false;
+  const selectedKeys = new Set(single ? [candidates[0].apiKeyId] : []);
+  const selectedModels = new Set(single ? (candidates[0].accessibleModels || []) : []);
+  let catalog = []; // [{ id, name, sub, source }]
+  let catalogLoading = false;
+  let catalogWarn = '';
+
+  const permLabel = k => (k.authType === 'All' || k.allowAllModels ? '全部模型' : `${(k.accessibleModels || []).length} 个模型`);
+  const keysOfProv = () => candidates.filter(k => (k.provider || 'aliyun') === curProv);
+  const wsOfSingle = () => (single && curProv === 'aliyun' ? (candidates[0].workspaceId || '') : '');
+
+  const body = `
+    <p class="hint" style="margin:0 0 10px">修改将直接同步到云厂商（阿里云百炼 / 腾讯云 TokenHub），并立即生效且记录到变更历史。${single ? '' : '支持按云厂商批量覆盖、追加或移除指定模型的访问权限。'}</p>
+    ${!single && provs.length > 1 ? `<div class="row" style="margin-bottom:10px;gap:8px"><span class="muted" style="font-size:12px">云厂商</span><div class="seg sm" id="maProv">${provs.map(p => `<button type="button" data-p="${esc(p)}" aria-pressed="${p === curProv}">${esc(PROVIDERS[p] || p)}</button>`).join('')}</div></div>` : ''}
+    <div class="${single ? '' : 'ma-grid'}">
+      ${single ? `<div class="ma-single-h"><b>${esc(keyShort(candidates[0].apiKeyId))}</b>${provTag(curProv)}<span class="mono muted">${esc(candidates[0].apiKeyId)}</span><span class="pill ${allowAll ? 'warn' : 'info'}">当前：${esc(permLabel(candidates[0]))}</span></div>` : `
+      <div class="ma-col">
+        <div class="ma-col-h"><b>选择 API Key</b><span class="muted" id="maKeyCnt"></span></div>
+        <div class="row" style="gap:6px;margin-bottom:6px">
+          <input class="inp sm" id="maKeyQ" placeholder="搜索 Key 名称 / ID / 业务空间 / 成本中心" style="flex:1;min-width:0">
+        </div>
+        <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+          <button type="button" class="btn sm" id="maKeyAll">全选筛选</button>
+          <button type="button" class="btn sm" id="maKeyBroad">仅选“全部模型”</button>
+          <button type="button" class="btn sm" id="maKeyNone">清空</button>
+        </div>
+        <div class="ma-list" id="maKeyList"></div>
+      </div>`}
+      <div class="ma-col">
+        <div class="ma-col-h"><b>授权范围</b><button type="button" class="link" id="maRefresh" style="font-size:12px">刷新云端模型</button></div>
+        ${single ? '' : `<div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap"><span class="muted" style="font-size:12px">操作方式</span>
+          <div class="seg sm" id="maMode">
+            <button type="button" data-m="replace" aria-pressed="true">覆盖</button>
+            <button type="button" data-m="add" aria-pressed="false">追加</button>
+            <button type="button" data-m="remove" aria-pressed="false">移除</button>
+          </div>
+          <span class="muted" id="maModeHint" style="font-size:12px">统一设置为下方所选范围</span>
+        </div>`}
+        <div class="row" id="maScopeRow" style="gap:14px;margin-bottom:8px">
+          <label class="chk"><input type="radio" name="maScope" value="all" ${allowAll ? 'checked' : ''}> 全部模型</label>
+          <label class="chk"><input type="radio" name="maScope" value="custom" ${!allowAll ? 'checked' : ''}> 指定模型（白名单）</label>
+        </div>
+        <div id="maWarn" class="notice warn" style="display:none;margin-bottom:8px;padding:6px 10px;font-size:12px"></div>
+        <div id="maModelBox">
+          <div class="row" style="gap:6px;margin-bottom:6px">
+            <input class="inp sm" id="maModelQ" placeholder="搜索模型 ID / 名称" style="flex:1;min-width:0">
+            <button type="button" class="btn sm" id="maModAll">全选筛选</button>
+            <button type="button" class="btn sm" id="maModNone">清空</button>
+            <span class="muted" id="maModCnt" style="font-size:12px;white-space:nowrap"></span>
+          </div>
+          <div class="ma-list" id="maModelList"><div class="nodata">加载模型列表中…</div></div>
+          <div style="margin-top:8px">
+            <input class="inp sm" id="maManual" placeholder="手动补充模型 ID（可选，多个用逗号或空格分隔）" style="width:100%">
+            <div class="hint" id="maManualHint" style="margin-top:4px;font-size:11px"></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  let reloadedOnPartial = false;
+  const saved = await modal({
+    title: single ? `模型授权 · ${keyShort(candidates[0].apiKeyId)}` : `批量模型授权（${candidates.length} 个有效 Key）`,
+    body, submit: '应用授权', wide: true,
+    onOpen: form => {
+      const keyListEl = form.querySelector('#maKeyList');
+      const keyQEl = form.querySelector('#maKeyQ');
+      const keyCntEl = form.querySelector('#maKeyCnt');
+      const modelListEl = form.querySelector('#maModelList');
+      const modelQEl = form.querySelector('#maModelQ');
+      const modCntEl = form.querySelector('#maModCnt');
+      const modelBox = form.querySelector('#maModelBox');
+      const scopeRow = form.querySelector('#maScopeRow');
+      const warnEl = form.querySelector('#maWarn');
+      const modeHint = form.querySelector('#maModeHint');
+      const manualHint = form.querySelector('#maManualHint');
+      const MODE_HINTS = {
+        replace: '统一设置为下方所选范围（覆盖原权限）',
+        add: '在每个 Key 原有模型基础上追加所选模型（已是“全部模型”的 Key 自动跳过）',
+        remove: '从每个 Key 原有模型中移除所选模型（“全部模型”的 Key 需改用覆盖模式）',
+      };
+
+      const filteredKeys = () => {
+        const q = (keyQEl?.value || '').trim().toLowerCase();
+        return keysOfProv().filter(k => !q || `${k.apiKeyId} ${k.description || ''} ${wsName(k.wsKey)} ${k.costCenter || ''}`.toLowerCase().includes(q));
+      };
+
+      const renderKeys = () => {
+        if (single || !keyListEl) return;
+        const list = filteredKeys();
+        const totalProv = keysOfProv().length;
+        const selInProv = keysOfProv().filter(k => selectedKeys.has(k.apiKeyId)).length;
+        if (keyCntEl) keyCntEl.textContent = `已选 ${selInProv} / ${totalProv}`;
+        keyListEl.innerHTML = list.length ? list.map(k => {
+          const isAll = k.authType === 'All' || !!k.allowAllModels;
+          return `<label class="ma-item"><input type="checkbox" data-kid="${esc(k.apiKeyId)}" ${selectedKeys.has(k.apiKeyId) ? 'checked' : ''}>
+            <div class="ma-item-t"><b>${esc(keyShort(k.apiKeyId))}</b><span class="sub mono">${esc(k.apiKeyId)}${k.wsKey ? ' · ' + esc(wsName(k.wsKey)) : ''}${k.costCenter ? ' · ' + esc(k.costCenter) : ''}</span></div>
+            <span class="pill ${isAll ? 'warn' : 'neutral'}" title="${esc((k.accessibleModels || []).join('、'))}">${esc(permLabel(k))}</span></label>`;
+        }).join('') : '<div class="nodata">没有匹配的 API Key</div>';
+      };
+
+      const mergedCatalog = () => {
+        const byId = new Map(catalog.map(c => [c.id, c]));
+        for (const m of selectedModels) {
+          if (!byId.has(m)) byId.set(m, { id: m, name: m.startsWith('ep:') ? m.slice(3) : m, sub: '当前已授权', source: 'current' });
+        }
+        return [...byId.values()];
+      };
+
+      const filteredModels = () => {
+        const q = (modelQEl?.value || '').trim().toLowerCase();
+        return mergedCatalog().filter(m => !q || `${m.id} ${m.name} ${m.sub || ''}`.toLowerCase().includes(q));
+      };
+
+      const renderModels = () => {
+        const showCustom = mode !== 'replace' || !allowAll;
+        scopeRow.style.display = mode === 'replace' ? '' : 'none';
+        modelBox.style.display = showCustom ? '' : 'none';
+        if (modeHint) modeHint.textContent = MODE_HINTS[mode] || '';
+        if (manualHint) manualHint.textContent = curProv === 'tencent'
+          ? '腾讯云推荐按推理服务（endpoint）绑定；手动输入模型 ID 或 ep-xxx 将自动按 endpoint 绑定。'
+          : '阿里云按模型 ID 授权（如 qwen-plus、qwen-max），修改时会自动保留该 Key 原有的 IP 白名单。';
+        if (warnEl) {
+          if (catalogWarn && showCustom) { warnEl.style.display = ''; warnEl.textContent = catalogWarn; }
+          else warnEl.style.display = 'none';
+        }
+        if (modCntEl) modCntEl.textContent = `已选 ${selectedModels.size} 个`;
+        if (!showCustom) return;
+        if (catalogLoading) { modelListEl.innerHTML = '<div class="nodata">正在拉取云端模型列表…</div>'; return; }
+        const list = filteredModels();
+        modelListEl.innerHTML = list.length ? list.map(m => `<label class="ma-item">
+          <input type="checkbox" data-mid="${esc(m.id)}" ${selectedModels.has(m.id) ? 'checked' : ''}>
+          <div class="ma-item-t"><b class="mono">${esc(m.name)}</b>${m.sub ? `<span class="sub">${esc(m.sub)}</span>` : ''}</div>
+        </label>`).join('') : '<div class="nodata">未找到匹配的模型，可在下方手动输入模型 ID</div>';
+      };
+
+      const loadCatalog = async (refresh = false) => {
+        catalogLoading = true; catalogWarn = ''; renderModels();
+        try {
+          const qs = new URLSearchParams({ provider: curProv });
+          const ws = wsOfSingle();
+          if (ws) qs.set('workspaceId', ws);
+          if (refresh) qs.set('refresh', '1');
+          const r = await http('GET', '/api/admin/key-models?' + qs.toString());
+          catalog = r.items || [];
+          catalogWarn = r.warning || '';
+        } catch (e) {
+          catalog = [];
+          catalogWarn = `拉取模型列表失败：${e.message}`;
+        } finally {
+          catalogLoading = false; renderModels();
+        }
+      };
+
+      form.querySelector('#maProv')?.addEventListener('click', e => {
+        const b = e.target.closest('button[data-p]');
+        if (!b || b.dataset.p === curProv) return;
+        curProv = b.dataset.p;
+        form.querySelectorAll('#maProv button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.p === curProv)));
+        selectedModels.clear();
+        renderKeys();
+        loadCatalog(false);
+      });
+      form.querySelector('#maMode')?.addEventListener('click', e => {
+        const b = e.target.closest('button[data-m]');
+        if (!b || b.dataset.m === mode) return;
+        mode = b.dataset.m;
+        form.querySelectorAll('#maMode button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.m === mode)));
+        renderModels();
+      });
+      scopeRow.addEventListener('change', e => {
+        if (e.target.name === 'maScope') { allowAll = e.target.value === 'all'; renderModels(); }
+      });
+      keyListEl?.addEventListener('change', e => {
+        const cb = e.target.closest('input[data-kid]');
+        if (!cb) return;
+        if (cb.checked) selectedKeys.add(cb.dataset.kid); else selectedKeys.delete(cb.dataset.kid);
+        renderKeys();
+      });
+      keyQEl?.addEventListener('input', renderKeys);
+      form.querySelector('#maKeyAll')?.addEventListener('click', () => { filteredKeys().forEach(k => selectedKeys.add(k.apiKeyId)); renderKeys(); });
+      form.querySelector('#maKeyBroad')?.addEventListener('click', () => {
+        selectedKeys.clear();
+        filteredKeys().filter(k => k.authType === 'All' || !!k.allowAllModels).forEach(k => selectedKeys.add(k.apiKeyId));
+        renderKeys();
+      });
+      form.querySelector('#maKeyNone')?.addEventListener('click', () => { keysOfProv().forEach(k => selectedKeys.delete(k.apiKeyId)); renderKeys(); });
+
+      modelListEl.addEventListener('change', e => {
+        const cb = e.target.closest('input[data-mid]');
+        if (!cb) return;
+        if (cb.checked) selectedModels.add(cb.dataset.mid); else selectedModels.delete(cb.dataset.mid);
+        if (modCntEl) modCntEl.textContent = `已选 ${selectedModels.size} 个`;
+      });
+      modelQEl.addEventListener('input', renderModels);
+      form.querySelector('#maModAll').addEventListener('click', () => { filteredModels().forEach(m => selectedModels.add(m.id)); renderModels(); });
+      form.querySelector('#maModNone').addEventListener('click', () => { selectedModels.clear(); renderModels(); });
+      form.querySelector('#maRefresh').addEventListener('click', () => loadCatalog(true));
+
+      renderKeys();
+      loadCatalog(false);
+    },
+    onSubmit: async form => {
+      const targetIds = single ? [candidates[0].apiKeyId] : keysOfProv().filter(k => selectedKeys.has(k.apiKeyId)).map(k => k.apiKeyId);
+      if (!targetIds.length) throw new Error('请至少选择一个要授权的 API Key');
+      const isAll = mode === 'replace' && allowAll;
+      const manual = (form.querySelector('#maManual')?.value || '').split(/[\s,，;；\n]+/).map(s => s.trim()).filter(Boolean)
+        .map(m => (curProv === 'tencent' && !m.startsWith('ep:') ? 'ep:' + m : m));
+      const models = isAll ? [] : uniq([...selectedModels, ...manual]);
+      if (!isAll && !models.length) throw new Error(mode === 'remove' ? '请至少选择一个要移除的模型' : '请至少选择一个模型，或选择“全部模型”');
+      const r = await http('PUT', '/api/admin/key-model-auth', {
+        provider: curProv, keyIds: targetIds, mode, allowAllModels: isAll, models,
+      });
+      if (r.failed > 0) {
+        if (r.succeeded > 0) reloadedOnPartial = true;
+        const errs = (r.results || []).filter(x => !x.ok).slice(0, 6).map(x => `${x.name || x.id}：${x.error}`).join('；');
+        throw new Error(`完成 ${r.succeeded}/${r.total}，失败 ${r.failed}${r.skipped ? `，跳过 ${r.skipped}` : ''}。${errs}`);
+      }
+      return r;
+    },
+  });
+  if (saved) {
+    const extra = saved.skipped ? `（跳过 ${saved.skipped} 个）` : '';
+    toast(`已更新 ${saved.succeeded} 个 Key 的模型授权${extra}`);
+    await app.reload();
+  } else if (reloadedOnPartial) {
+    await app.reload();
+  }
+}
+
 export function keyRows() {
   const lines = filterLines();
   const byKey = aggregate(lines, DIMS.key.of);
@@ -189,7 +426,7 @@ export function render(v) {
       <section class="panel c6"><div class="panel-h"><h3>治理概览</h3>${help('按当前筛选统计；已禁用 / 已删除的 Key 不计入风险项。点击检查项只在下方明细表中显示命中的 Key，再次点击取消。')}<span class="sub">点击筛选明细表</span></div><div id="kGov"></div></section>
     <section class="panel c12" id="kTblP">
       <div class="panel-h"><h3>API Key 明细</h3>${flag ? `<span class="pill info kflag-on">只看：${esc(flag.label)}（${tblRows.length}）<button type="button" class="link" data-kflag="" aria-label="清除">×</button></span>` : ''}<span class="sub">描述、业务空间、状态与权限实时同步自${multiCloud() ? '各云厂商' : PROVIDERS[state.providers[0] || 'aliyun']} · 点击行查看 Key 详情</span>
-        <div class="actions"><label class="chk"><input type="checkbox" id="onlySpent" ${ui.onlySpent ? 'checked' : ''}> 仅显示有消费</label>${segCtl('density', { normal: '标准', compact: '紧凑' })}${isAdmin() ? `<button class="btn sm" id="tags" title="为 Key 设置成本中心、负责人与备注，用于成本分摊">${icon('tag')}归属设置</button>` : ''}<button class="btn sm" id="csv">${icon('download')}导出</button></div></div>
+        <div class="actions"><label class="chk"><input type="checkbox" id="onlySpent" ${ui.onlySpent ? 'checked' : ''}> 仅显示有消费</label>${segCtl('density', { normal: '标准', compact: '紧凑' })}${isAdmin() ? `<button class="btn sm" id="modelAuth" title="单个或批量设置阿里云 / 腾讯云 API Key 的模型访问权限">${icon('shield')}模型授权</button><button class="btn sm" id="tags" title="为 Key 设置成本中心、负责人与备注，用于成本分摊">${icon('tag')}归属设置</button>` : ''}<button class="btn sm" id="csv">${icon('download')}导出</button></div></div>
       <div id="tbl"></div>
     </section>
       <section class="panel c12"><div class="panel-h"><h3>每日消耗热力</h3><span class="sub">按 Key × 日期，颜色越深${TC[ui.kHm] || '用量'}越高（平方根刻度）· 点击 Key 名称查看详情，点击格子查看该 Key 当日明细</span>
@@ -321,6 +558,7 @@ export function render(v) {
   $('#onlySpent', v).onchange = e => { ui.onlySpent = e.target.checked; app.render(); };
   $('#csv', v).onclick = () => t.csv(`API_Key费用_${periodTag()}.csv`);
   $('#tags', v)?.addEventListener('click', () => editTags(rows.filter(r => r.id !== NONE_KEY && keyObj(r.id)?.source !== 'deleted').map(r => r.id)));
+  $('#modelAuth', v)?.addEventListener('click', () => editModelAuth(tblRows.filter(r => r.id !== NONE_KEY && keyObj(r.id)?.source === 'api').map(r => r.id)));
 
   // 热力
   const hTok = ui.kHm !== 'cost', hv = hTok ? (l => l.tokens || 0) : metricVal;

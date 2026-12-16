@@ -558,6 +558,38 @@ export class Store {
 
   listWorkspaces() { return this.q('SELECT * FROM workspaces ORDER BY provider, gmt_create').all(); }
   listApiKeys() { return this.q('SELECT * FROM api_keys ORDER BY provider, CAST(api_key_id AS INTEGER) DESC, api_key_id DESC').all(); }
+  getApiKey(id) { return this.q('SELECT * FROM api_keys WHERE api_key_id = ?').get(String(id)); }
+  /** 立即更新单个 Key 的模型授权信息并记录变更日志（云厂商更新成功后调用，无需等待下次定时同步） */
+  updateKeyModelAuth(id, { authType, allowAllModels, accessibleModels }) {
+    const cur = this.getApiKey(id);
+    if (!cur) return false;
+    const now = Date.now();
+    const row = {
+      auth_type: String(authType || ''),
+      allow_all_models: allowAllModels ? 1 : 0,
+      accessible_models: JSON.stringify([...new Set((accessibleModels || []).map(String).filter(Boolean))].sort()),
+    };
+    const before = {}, after = {};
+    for (const f of ['auth_type', 'allow_all_models', 'accessible_models']) {
+      if (String(cur[f] ?? '') !== String(row[f] ?? '')) { before[f] = cur[f]; after[f] = row[f]; }
+    }
+    this.tx(() => {
+      this.q('UPDATE api_keys SET auth_type = ?, allow_all_models = ?, accessible_models = ?, last_seen = ?, updated_at = ? WHERE api_key_id = ?')
+        .run(row.auth_type, row.allow_all_models, row.accessible_models, now, now, String(id));
+      if (Object.keys(after).length) this.logChange('api_key', String(id), cur.description || '', 'update', before, after);
+    });
+    return true;
+  }
+  /** 本地已出现过的模型列表（账单 / 用量 / 已有 Key 权限），用于云端模型目录接口无权限时的回退候选 */
+  distinctModels(provider) {
+    const out = new Set();
+    for (const r of this.q("SELECT DISTINCT model FROM bill_lines WHERE provider = ? AND model IS NOT NULL AND model != '' AND model NOT LIKE '[%' AND model != '(未知模型)'").all(provider)) out.add(r.model);
+    for (const r of this.q("SELECT DISTINCT model FROM usage_lines WHERE provider = ? AND model IS NOT NULL AND model != ''").all(provider)) out.add(r.model);
+    for (const r of this.q('SELECT accessible_models FROM api_keys WHERE provider = ? AND deleted_at IS NULL AND accessible_models IS NOT NULL').all(provider)) {
+      try { const a = JSON.parse(r.accessible_models); if (Array.isArray(a)) for (const m of a) if (m) out.add(String(m)); } catch { /* ignore */ }
+    }
+    return [...out].sort((a, b) => a.localeCompare(b));
+  }
   listChanges(limit = 1000) { return this.q('SELECT * FROM change_log ORDER BY id DESC LIMIT ?').all(limit); }
   /** 某个 Key / 业务空间的全部变更（最近 1000 条） */
   changesOf(entityId) { return this.q('SELECT * FROM change_log WHERE entity_id = ? ORDER BY id DESC LIMIT 1000').all(entityId); }

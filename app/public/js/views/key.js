@@ -7,7 +7,7 @@ import {
 import { columnChart, rankList, segbar, legendList, legendHtml, bindLegend, bindActivate } from '../charts.js';
 import { table, dataBar } from '../table.js';
 import { billDimsHtml, itemKey, itemUsage } from './models.js';
-import { editTags } from './keys.js';
+import { editTags, editModelAuth } from './keys.js';
 import { tokenStatsHtml, drawDailyTokens, drawDailyRequests, reqHelp } from '../stats.js';
 
 const ID_COLL = new Intl.Collator('en', { numeric: true });
@@ -88,7 +88,7 @@ export function render(v, id) {
       <section class="panel c12"><div class="panel-h"><h3>模型明细</h3><span class="sub">${esc(state.compareLabel)} · 点击查看该 Key 在该模型上的详情</span><div class="actions"><button class="btn sm" id="csvM">${icon('download')}导出</button></div></div><div id="kModelTbl"></div></section>
       <section class="panel c12"><div class="panel-h"><h3>计费项明细</h3><span class="sub">模型 × 计费项 × 单价 · 点击行查看对应账单明细</span><div class="actions"><button class="btn sm" id="csvI">${icon('download')}导出</button></div></div><div id="kItemTbl"></div></section>
       <section class="panel c6"><div class="panel-h"><h3>调用渠道</h3><span class="sub">点击查看该渠道账单明细</span></div><div id="kCh"></div></section>
-      <section class="panel c6"><div class="panel-h"><h3>权限与变更记录</h3>${help(`权限来自${PROVIDERS[k?.provider || 'aliyun']}同步；变更记录为每次同步检测到的描述、归属、权限等变化。`)}</div>
+      <section class="panel c6"><div class="panel-h"><h3>权限与变更记录</h3>${help(`权限来自${PROVIDERS[k?.provider || 'aliyun']}同步；变更记录为每次同步检测到的描述、归属、权限等变化。`)}${isAdmin() && k && id !== NONE_KEY && k.source === 'api' ? `<div class="actions"><button class="btn sm" data-edit-auth>${icon('shield')}模型授权</button></div>` : ''}</div>
         <div class="kv" style="margin-bottom:14px">
           <div><span>模型权限</span><b>${!k ? '—' : k.authType === 'All' || k.allowAllModels ? '<span class="warn-text">全部模型</span>' : esc((k.accessibleModels || []).join('、') || '—')}</b></div>
           <div><span>IP 白名单</span><b class="mono">${!k ? '—' : ipOpen ? '<span class="warn-text">不限</span>' : esc(k.accessIps.join(', '))}</b></div>
@@ -195,6 +195,7 @@ export function render(v, id) {
   rankList($('#kCh', v), sortedAggs(aggregate(lines, l => l.channel), rankVal).map(x => ({ id: x.key, label: channelLabel(x.key), sub: x.key || '', value: x.cost, gross: x.gross })), { total: a.cost, onClick: it => app.setFilter({ key: id, channel: it.id }, '#/detail', true) });
   v.querySelector('[data-key-detail]').onclick = () => app.setFilter({ key: id }, '#/detail', true);
   v.querySelector('[data-edit-tags]')?.addEventListener('click', () => editTags([id]));
+  v.querySelector('[data-edit-auth]')?.addEventListener('click', () => editModelAuth([id]));
   loadChanges(v, id);
 }
 

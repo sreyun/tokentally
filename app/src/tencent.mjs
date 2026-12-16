@@ -1,6 +1,6 @@
 /**
- * 腾讯云 API 3.0 客户端（TC3-HMAC-SHA256 签名），只开放本系统需要的只读接口。
- *  - 大模型服务平台 TokenHub 2026-03-22：DescribeApiKeyList / DescribeModelEndpointList / DescribeUsageRankList / DescribeModelList
+ * 腾讯云 API 3.0 客户端（TC3-HMAC-SHA256 签名），只开放本系统白名单内的接口。
+ *  - 大模型服务平台 TokenHub 2026-03-22：DescribeApiKeyList / DescribeModelEndpointList / DescribeUsageRankList / DescribeModelList / ModifyApiKeyBindings
  *  - 计费 Billing 2018-07-09：DescribeBillSummaryByProduct / DescribeBillDetail
  *
  * 腾讯云账单按“资源”（推理服务 / 模型）出账，不含 API Key 维度；TokenHub 用量统计提供“API Key × 模型 × 日”的精确 Token 用量。
@@ -15,7 +15,7 @@ export const TC_REGIONS = ['ap-guangzhou', 'ap-singapore'];
 export const TC_SITES = { cn: 'tencentcloudapi.com', intl: 'intl.tencentcloudapi.com' };
 export const TC_REGION_NAMES = { 'ap-guangzhou': '广州', 'ap-singapore': '新加坡' };
 const SERVICES = {
-  tokenhub: { version: '2026-03-22', regional: true, actions: ['DescribeApiKeyList', 'DescribeModelEndpointList', 'DescribeUsageRankList', 'DescribeModelList'] },
+  tokenhub: { version: '2026-03-22', regional: true, actions: ['DescribeApiKeyList', 'DescribeModelEndpointList', 'DescribeUsageRankList', 'DescribeModelList', 'ModifyApiKeyBindings'] },
   billing: { version: '2018-07-09', regional: false, actions: ['DescribeBillSummaryByProduct', 'DescribeBillDetail'] },
 };
 /** 账单中识别 TokenHub / 混元等大模型产品的名称规则（可在管理页面固定 BusinessCode） */
@@ -136,6 +136,11 @@ export class TencentClient {
   listApiKeys() { return this.pages('tokenhub', 'DescribeApiKeyList', { Platform: 'maas' }, 'ApiKeySet'); }
   listEndpoints() { return this.pages('tokenhub', 'DescribeModelEndpointList', {}, 'ModelEndpointSet'); }
   listModels() { return this.pages('tokenhub', 'DescribeModelList', {}, 'ModelSet'); }
+  modifyApiKeyBindings({ apiKeyId, bindType, bindings = [] }) {
+    const params = { ApiKeyId: apiKeyId, Platform: 'maas', BindType: bindType };
+    if (bindType !== 'all') params.Bindings = bindings;
+    return this.call('tokenhub', 'ModifyApiKeyBindings', params);
+  }
 
   /** 时间窗内有用量的 API Key（含已删除 Key 的原名称），ShowAll 返回全量、不含曲线 */
   async usageKeys(start, end) {

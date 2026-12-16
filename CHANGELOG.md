@@ -1,5 +1,18 @@
 # 更新日志
 
+## v1.11.0（2026-12-16）
+
+### 新增：API Key 单个及批量模型授权（阿里云百炼 + 腾讯云 TokenHub）
+- **云厂商接口集成**：阿里云百炼支持 `UpdateApiKey`（`formData` 编码 + `ACS3-HMAC-SHA256` 签名，修改前自动读取 `GetApiKey` 保留原有 IP 白名单）、`ListModels`、`ListModelPermissions`；腾讯云 TokenHub 支持 `ModifyApiKeyBindings`（`all` 与 `model_custom_endpoint_custom`）。
+- **后端接口与审计**：新增 `GET /api/admin/key-models`（实时拉取云端模型/推理服务列表，无列表权限时自动回退到本地历史模型）与 `PUT /api/admin/key-model-auth`（支持单个或最多 100 个 Key 的覆盖 / 追加 / 移除授权，立即更新本地数据库并写入变更记录、审计日志与操作日志）。
+- **前端交互**：在「Key 分析 → API Key 明细」操作栏新增 **模型授权**（支持按云厂商批量筛选 Key、一键筛选“全部模型”权限 Key、搜索勾选模型或手动补充模型 ID）；在「Key 详情 → 权限与变更记录」新增单 Key **模型授权** 入口；系统管理接入页补充对应 RAM / CAM 可选写权限说明。
+
+### 升级
+```bash
+git pull && docker compose up -d --build
+```
+无数据库变更。使用 SWR 镜像时把 `.env` 中的 `APP_IMAGE` 改为 `…/tokentally:1.11.0` 后执行 `docker compose pull app && docker compose up -d`。
+
 ## v1.10.18（2026-11-30）
 
 ### 改进：飞书推送中的费用排名与用量排名同一逻辑按成本中心分页

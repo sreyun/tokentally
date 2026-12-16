@@ -1023,3 +1023,18 @@ dialog.modal .dlg-b { max-height: calc(100vh - 140px); }
 .kflag-on { margin-left: 8px; display: inline-flex; align-items: center; gap: 4px; }
 .kflag-on .link { padding: 0 2px; font-size: 14px; line-height: 1; }
 .rank.neu .dv-bar .neg i { background: var(--s1); } .rank.neu .dv-bar .pos i { background: var(--s3); }
+
+/* ---------------- 模型授权弹窗 ---------------- */
+.ma-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 14px; align-items: start; }
+@media (max-width: 760px) { .ma-grid { grid-template-columns: 1fr; } }
+.ma-col { display: flex; flex-direction: column; min-width: 0; }
+.ma-col-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 13px; }
+.ma-single-h { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); font-size: 13px; }
+.ma-list { border: 1px solid var(--border); border-radius: var(--r); max-height: 44vh; overflow: auto; background: var(--surface); }
+.ma-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12.5px; }
+.ma-item:last-child { border-bottom: none; }
+.ma-item:hover { background: var(--surface-2); }
+.ma-item input[type=checkbox] { flex: none; margin: 0; }
+.ma-item-t { flex: 1 1 auto; min-width: 0; }
+.ma-item-t b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ma-item-t .sub { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

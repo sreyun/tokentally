@@ -23,7 +23,7 @@ import { ShareService, filterData, SHARE_DAYS } from './share.mjs';
 import { scopePredicate } from './overview-mail.mjs';
 import { loadMasterKey, hashPassword, verifyPassword, burnPasswordCheck, checkPasswordPolicy, randomPassword, maskId, sha256 } from './crypto.mjs';
 
-const VERSION = '1.10.18';
+const VERSION = '1.11.0';
 
 /* ===================================================================
  * 系统日志：所有运行日志同时输出到控制台并写入数据库（system_log，保留 SYSTEM_LOG_DAYS 天），
@@ -1292,6 +1292,240 @@ route('PUT', '/api/admin/key-tags', async (req, res, ctx) => {
   return json(req, res, 200, { ok: true, tags: out });
 }, { admin: true });
 
+/* ===================================================================
+ * API Key 模型授权管理（阿里云百炼 UpdateApiKey / 腾讯云 TokenHub ModifyApiKeyBindings）
+ * =================================================================== */
+const MODEL_CACHE = new Map(); // cacheKey → { ts, data }
+const MODEL_CACHE_TTL = 60_000;
+const parseStrArr = s => { try { const a = JSON.parse(s || '[]'); return Array.isArray(a) ? a.map(String).filter(Boolean) : []; } catch { return []; } };
+const isOpenIps = ips => !ips.length || ips.every(ip => ip === '0.0.0.0/0' || ip === '::/0');
+const explainCloudErr = (provider, e) => (provider === 'tencent' ? explainTencentError(e) : explainAliyunError(e)) || e?.aliMessage || e?.message || '云厂商接口调用失败';
+
+/* 获取可选模型 / 推理服务列表（优先从云厂商实时拉取，缺少列表权限时回退到本地已同步过的模型） */
+route('GET', '/api/admin/key-models', async (req, res, ctx) => {
+  const provider = String(ctx.url.searchParams.get('provider') || 'aliyun');
+  if (!PROVIDER_LIST.includes(provider)) throw new HttpError(400, '不支持的云厂商');
+  const workspaceId = String(ctx.url.searchParams.get('workspaceId') || '').trim();
+  const refresh = ctx.url.searchParams.get('refresh') === '1';
+  const cacheKey = `${provider}:${workspaceId}`;
+  const hit = !refresh && MODEL_CACHE.get(cacheKey);
+  if (hit && Date.now() - hit.ts < MODEL_CACHE_TTL) return json(req, res, 200, hit.data);
+
+  const localModels = store.distinctModels(provider);
+  const byId = new Map();
+  let cloudOk = false, warning = '';
+  const hasCreds = !!sync.credentials(provider);
+
+  if (hasCreds) {
+    try {
+      const client = sync.client(provider);
+      if (provider === 'aliyun') {
+        let fetched = false;
+        if (workspaceId) {
+          try {
+            const perms = await client.listModelPermissions(workspaceId);
+            for (const p of perms) {
+              const id = String(p.model || '').trim();
+              if (!id) continue;
+              byId.set(id, { id, name: p.name || id, sub: '业务空间已授权', resourceType: 'model', source: 'cloud' });
+            }
+            fetched = true;
+          } catch (e) {
+            warning = `获取业务空间已授权模型失败（${explainCloudErr('aliyun', e)}），已尝试拉取全量模型目录`;
+          }
+        }
+        try {
+          const models = await client.listModels();
+          for (const m of models) {
+            const id = String(m.model || '').trim();
+            if (!id || byId.has(id)) continue;
+            const sub = [m.provider, ...(Array.isArray(m.capabilities) ? m.capabilities.slice(0, 2) : [])].filter(Boolean).join(' · ');
+            byId.set(id, { id, name: m.name || id, sub, resourceType: 'model', source: 'cloud' });
+          }
+          fetched = true;
+          if (!workspaceId) warning = '';
+        } catch (e) {
+          if (!fetched) warning = `无法拉取阿里云模型目录（${explainCloudErr('aliyun', e)}），已回退到本地历史模型；你也可以手动输入模型 ID`;
+        }
+        cloudOk = fetched;
+      } else {
+        const eps = await client.listEndpoints().catch(e => { warning = `无法拉取腾讯云推理服务列表（${explainCloudErr('tencent', e)}）`; return null; });
+        if (Array.isArray(eps)) {
+          cloudOk = true;
+          for (const ep of eps) {
+            const epId = String(ep.EndpointId || '').trim();
+            if (!epId) continue;
+            const id = 'ep:' + epId;
+            const modelId = String(ep.ModelId || '').trim();
+            const label = ep.EndpointName && ep.EndpointName !== epId ? `${ep.EndpointName} (${epId})` : (ep.ModelName && ep.ModelName !== epId ? `${ep.ModelName} (${epId})` : epId);
+            const sub = [modelId && modelId !== epId ? `模型 ${modelId}` : '', ep.Status === 'ACTIVE' ? '运行中' : ep.Status || ''].filter(Boolean).join(' · ');
+            byId.set(id, { id, name: label, sub, resourceType: 'endpoint', source: 'cloud' });
+          }
+        }
+        if (!byId.size) {
+          const models = await client.listModels().catch(() => null);
+          if (Array.isArray(models)) {
+            cloudOk = true;
+            for (const m of models) {
+              const id = String(m.ModelId || '').trim();
+              if (!id) continue;
+              const epKey = 'ep:' + id;
+              if (!byId.has(epKey)) byId.set(epKey, { id: epKey, name: m.ModelName && m.ModelName !== id ? `${m.ModelName} (${id})` : id, sub: '默认推理服务', resourceType: 'endpoint', source: 'cloud' });
+            }
+          }
+        }
+      }
+    } catch (e) {
+      warning = `拉取云端模型列表失败（${explainCloudErr(provider, e)}），已回退到本地历史模型`;
+    }
+  } else {
+    warning = `尚未配置${provider === 'tencent' ? '腾讯云' : '阿里云'}访问密钥，仅显示本地历史模型`;
+  }
+
+  for (const m of localModels) {
+    if (provider === 'tencent') {
+      const epKey = m.startsWith('ep:') ? m : 'ep:' + m;
+      if (byId.has(m) || byId.has(epKey)) continue;
+      byId.set(epKey, { id: epKey, name: m.startsWith('ep:') ? m.slice(3) : m, sub: '历史记录', resourceType: 'endpoint', source: 'local' });
+    } else if (!byId.has(m)) {
+      byId.set(m, { id: m, name: m, sub: '历史记录', resourceType: 'model', source: 'local' });
+    }
+  }
+
+  const items = [...byId.values()].sort((a, b) => (a.source === b.source ? a.id.localeCompare(b.id) : a.source === 'cloud' ? -1 : 1));
+  const data = { provider, workspaceId, cloudOk, warning, items };
+  MODEL_CACHE.set(cacheKey, { ts: Date.now(), data });
+  return json(req, res, 200, data);
+}, { admin: true });
+
+/* 单个或批量修改 API Key 的模型授权（回写云厂商 + 立即更新本地数据库与变更记录） */
+route('PUT', '/api/admin/key-model-auth', async (req, res, ctx) => {
+  const b = await readJson(req, 512 * 1024);
+  if (!obj(b)) throw new HttpError(400, '请求体格式不正确');
+  const provider = String(b.provider || '');
+  if (!PROVIDER_LIST.includes(provider)) throw new HttpError(400, '不支持的云厂商');
+  const mode = String(b.mode || 'replace');
+  if (!['replace', 'add', 'remove'].includes(mode)) throw new HttpError(400, '操作模式应为 replace / add / remove');
+  const rawIds = Array.isArray(b.keyIds) ? b.keyIds : [];
+  const keyIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))];
+  if (!keyIds.length) throw new HttpError(400, '请至少选择一个 API Key');
+  if (keyIds.length > 100) throw new HttpError(400, '单次最多同时授权 100 个 API Key');
+  for (const id of keyIds) if (!KEY_ID_RE.test(id) || id === '__none__') throw new HttpError(400, `API Key ID 无效：${id.slice(0, 40)}`);
+
+  const allowAllModels = mode === 'replace' && b.allowAllModels === true;
+  const rawModels = Array.isArray(b.models) ? b.models : [];
+  const models = [...new Set(rawModels.map(x => String(x || '').trim()).filter(Boolean))];
+  if (models.length > 500) throw new HttpError(400, '单次最多指定 500 个模型');
+  if (!allowAllModels && !models.length) throw new HttpError(400, mode === 'remove' ? '请至少选择一个要移除的模型' : '请至少选择一个要授权的模型，或选择“全部模型”');
+  for (const m of models) if (m.length > 160 || /[\u0000-\u001f]/.test(m)) throw new HttpError(400, `模型 ID 格式无效：${m.slice(0, 40)}`);
+
+  if (!sync.credentials(provider)) throw new HttpError(400, `尚未配置${provider === 'tencent' ? '腾讯云' : '阿里云'}访问密钥，无法修改云端 Key 权限`);
+
+  const keyRows = [];
+  for (const id of keyIds) {
+    const row = store.getApiKey(id);
+    if (!row) throw new HttpError(404, `未找到 API Key：${id}`);
+    if ((row.provider || 'aliyun') !== provider) throw new HttpError(400, `API Key ${id} 不属于${provider === 'tencent' ? '腾讯云' : '阿里云'}，请按云厂商分别授权`);
+    if (row.deleted_at) throw new HttpError(400, `API Key ${id} 已删除，无法修改权限`);
+    keyRows.push(row);
+  }
+
+  const client = sync.client(provider);
+  const results = [];
+  let succeeded = 0, failed = 0, skipped = 0;
+
+  for (const row of keyRows) {
+    const id = row.api_key_id;
+    try {
+      let curAllowAll = row.auth_type === 'All' || row.allow_all_models === 1;
+      let curModels = parseStrArr(row.accessible_models);
+      let curIps = parseStrArr(row.access_ips);
+
+      // 阿里云：先拉取最新 Key 详情，确保不覆盖云端已配置的 IP 白名单或其他权限字段
+      if (provider === 'aliyun') {
+        try {
+          const detail = await client.getApiKey(id);
+          const ak = detail?.apiKey || detail;
+          if (ak?.auth) {
+            curAllowAll = ak.auth.type === 'All' || ak.auth.modelAccessScope?.allowAllModels === true;
+            curModels = Array.isArray(ak.auth.modelAccessScope?.accessibleModels) ? ak.auth.modelAccessScope.accessibleModels.map(String) : curModels;
+            curIps = Array.isArray(ak.auth.accessIps) ? ak.auth.accessIps.map(String) : curIps;
+          }
+        } catch { /* 若 GetApiKey 无权限则沿用本地已同步的 access_ips */ }
+      }
+
+      let nextAllowAll = allowAllModels;
+      let nextModels = models;
+      if (mode === 'add') {
+        if (curAllowAll) {
+          skipped++;
+          results.push({ id, name: row.description || id, ok: true, skipped: true, reason: '当前已拥有全部模型权限，无需追加' });
+          continue;
+        }
+        nextAllowAll = false;
+        nextModels = [...new Set([...curModels, ...models])].sort();
+      } else if (mode === 'remove') {
+        if (curAllowAll) {
+          skipped++;
+          results.push({ id, name: row.description || id, ok: false, skipped: true, error: '当前为“全部模型”权限，请改用“覆盖”模式指定白名单' });
+          continue;
+        }
+        const rm = new Set(models);
+        // 腾讯云兼容：移除 ep:xxx 时同时匹配旧版无前缀 xxx，反之亦然
+        if (provider === 'tencent') for (const m of models) rm.add(m.startsWith('ep:') ? m.slice(3) : 'ep:' + m);
+        nextAllowAll = false;
+        nextModels = curModels.filter(m => !rm.has(m));
+        if (!nextModels.length) {
+          failed++;
+          results.push({ id, name: row.description || id, ok: false, error: '移除后可访问模型列表为空（云厂商不支持空模型白名单）' });
+          continue;
+        }
+      }
+
+      if (provider === 'aliyun') {
+        let auth, authType;
+        if (nextAllowAll) {
+          if (isOpenIps(curIps)) {
+            auth = { type: 'All' };
+            authType = 'All';
+          } else {
+            auth = { type: 'Custom', accessIps: curIps, modelAccessScope: { allowAllModels: true } };
+            authType = 'Custom';
+          }
+          nextModels = [];
+        } else {
+          auth = { type: 'Custom', ...(curIps.length ? { accessIps: curIps } : {}), modelAccessScope: { allowAllModels: false, accessibleModels: nextModels } };
+          authType = 'Custom';
+        }
+        await client.updateApiKey(id, { auth });
+        store.updateKeyModelAuth(id, { authType, allowAllModels: nextAllowAll, accessibleModels: nextModels });
+      } else {
+        const bindType = nextAllowAll ? 'all' : 'model_custom_endpoint_custom';
+        const bindings = nextAllowAll ? [] : nextModels.map(m => (
+          m.startsWith('ep:') ? { ResourceId: m.slice(3), ResourceType: 'endpoint' } : { ResourceId: m, ResourceType: 'model' }
+        ));
+        await client.modifyApiKeyBindings({ apiKeyId: id, bindType, bindings });
+        const storedModels = nextAllowAll ? [] : bindings.map(x => (x.ResourceType === 'endpoint' ? 'ep:' + x.ResourceId : x.ResourceId));
+        store.updateKeyModelAuth(id, { authType: bindType, allowAllModels: nextAllowAll, accessibleModels: storedModels });
+        nextModels = storedModels;
+      }
+
+      succeeded++;
+      results.push({ id, name: row.description || id, ok: true, allowAllModels: nextAllowAll, accessibleModels: nextModels });
+    } catch (e) {
+      failed++;
+      results.push({ id, name: row.description || id, ok: false, error: explainCloudErr(provider, e) });
+    }
+  }
+
+  store.audit(ctx.user.username, ctx.ip, 'keyauth.update', {
+    provider, mode, allowAllModels, modelCount: models.length, models: models.slice(0, 20),
+    total: keyRows.length, succeeded, failed, skipped, keys: keyIds.slice(0, 20),
+  });
+  log(`API Key 模型授权（${provider} / ${mode}）：共 ${keyRows.length} 个，成功 ${succeeded}，跳过 ${skipped}，失败 ${failed}`);
+  return json(req, res, 200, { ok: failed === 0, provider, mode, total: keyRows.length, succeeded, failed, skipped, results });
+}, { admin: true });
+
 /*
  * 成本中心配置：列表顺序即推送消息中“按成本中心”用量排名的标签页顺序，可置顶一个（综合排名固定在最后）。
  * 改名同步 Key 标签与成本中心预算；删除时使用它的 Key 变为未分配成本中心、预算随之删除
@@ -1800,7 +2034,7 @@ const OPS = [ // [方法, 路径, 操作代码, 分类]
   ['PUT', /^\/api\/admin\/settings$/, 'settings.update', 'config'], ['POST', /^\/api\/admin\/test$/, 'provider.test', 'config'],
   ['POST', /^\/api\/admin\/sync$/, 'sync.trigger', 'sync'], ['POST', /^\/api\/admin\/aliyun-calls\/discover$/, 'calls.discover', 'config'],
   ['POST', /^\/api\/admin\/aliyun-calls\/preview$/, 'calls.preview', 'config'], ['POST', /^\/api\/admin\/aliyun-calls\/sync$/, 'calls.sync', 'sync'],
-  ['PUT', /^\/api\/admin\/budgets$/, 'budget.update', 'config'], ['PUT', /^\/api\/admin\/key-tags$/, 'keytags.update', 'config'], ['PUT', /^\/api\/admin\/cost-centers$/, 'costcenters.update', 'config'],
+  ['PUT', /^\/api\/admin\/budgets$/, 'budget.update', 'config'], ['PUT', /^\/api\/admin\/key-tags$/, 'keytags.update', 'config'], ['PUT', /^\/api\/admin\/key-model-auth$/, 'keyauth.update', 'config'], ['PUT', /^\/api\/admin\/cost-centers$/, 'costcenters.update', 'config'],
   ['PUT', /^\/api\/admin\/alerts$/, 'alert.update', 'alert'], ['POST', /^\/api\/admin\/alerts\/test$/, 'alert.test', 'alert'], ['POST', /^\/api\/admin\/alerts\/report$/, 'alert.report', 'alert'],
   ['PUT', /^\/api\/admin\/smtp$/, 'smtp.update', 'alert'], ['POST', /^\/api\/admin\/smtp\/test$/, 'smtp.test', 'alert'],
   ['POST', /^\/api\/admin\/backups$/, 'backup.create', 'config'], ['POST', /^\/api\/admin\/backups\/download$/, 'backup.download', 'export'],
@@ -1820,6 +2054,7 @@ function opDescribe(action, req, ctx, b = req.jsonBody || {}) {
     case 'settings.update': case 'smtp.update': case 'network.update': case 'budget.update': case 'alert.update':
       return { target: null, detail: { fields: Object.keys(b).filter(k => !SECRET_KEY.test(k)).slice(0, 20), ...(action === 'network.update' ? { ipSource: ostr(b.ipSource, 10), hops: b.hops } : {}), ...(action === 'budget.update' ? { monthly: b.monthly ?? null, keys: b.keys && typeof b.keys === 'object' ? Object.keys(b.keys).length : 0, costCenters: b.costCenters && typeof b.costCenters === 'object' ? Object.keys(b.costCenters).length : 0 } : {}) } };
     case 'keytags.update': return { target: null, detail: { count: Array.isArray(b.items) ? b.items.length : 0 } };
+    case 'keyauth.update': return { target: ostr(b.provider, 16) || null, detail: { mode: ostr(b.mode, 16), allowAllModels: !!b.allowAllModels, keys: Array.isArray(b.keyIds) ? b.keyIds.length : 0, models: Array.isArray(b.models) ? b.models.length : 0 } };
     case 'costcenters.update': return { target: null, detail: { count: Array.isArray(b.items) ? b.items.length : 0, pinned: ostr(b.pinned, 40) || undefined } };
     case 'backup.download': return { target: ostr(b.name, 120), detail: null };
     case 'share.create': return { target: ostr(b.title, 60) || (b.mode === 'range' ? `${ostr(b.from, 10)} ~ ${ostr(b.to, 10)}` : `账期 ${ostr(b.cycle, 7) || '本月'}`), detail: { days: b.days } };

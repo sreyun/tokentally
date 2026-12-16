@@ -118,7 +118,7 @@ function akPanel(el, s, reload) {
     <section class="panel c5"><div class="panel-h"><h3>所需 RAM 权限（只读）</h3></div>
       <p class="hint" style="margin:0 0 10px">系统策略 <b>AliyunBailianReadOnlyAccess</b> + <b>AliyunBSSReadOnlyAccess</b>，或下方最小权限自定义策略：</p>
       <pre class="code">${esc(JSON.stringify(POLICY, null, 2))}</pre>
-      <p class="hint" style="margin:10px 0 0">建议为本系统创建专用 RAM 用户，只授予只读权限并定期轮换 AccessKey。更换 Key 后系统会立即重新同步。</p>
+      <p class="hint" style="margin:10px 0 0">建议为本系统创建专用 RAM 用户并定期轮换 AccessKey。如需在本系统直接修改 API Key 的模型授权，可额外授予 <code class="mono">modelstudio:UpdateApiKey</code>、<code class="mono">modelstudio:ListModels</code>、<code class="mono">modelstudio:ListModelPermissions</code> 权限。</p>
     </section></div>`;
   bindCredForm(el, {
     form: $('#akForm', el), idField: 'accessKeyId', secretField: 'accessKeySecret', settingsKey: 'aliyun', reload,
@@ -331,6 +331,7 @@ async function tencent(el) {
       <h4 class="sec-h">所需 CAM 权限（只读）</h4>
       <p class="hint" style="margin:0 0 8px">为本系统创建专用 CAM 子用户（仅编程访问），授予 TokenHub 只读与费用中心账单只读权限，或参考下方自定义策略（以 CAM 控制台策略语法为准）：</p>
       <pre class="code">${esc(JSON.stringify(TC_POLICY, null, 2))}</pre>
+      <p class="hint" style="margin:10px 0 0">如需在本系统直接修改腾讯云 API Key 的模型授权，可额外授予 <code class="mono">tokenhub:ModifyApiKeyBindings</code> 权限。</p>
     </section></div>`;
   bindCredForm(el, {
     form: $('#tcForm', el), idField: 'secretId', secretField: 'secretKey', settingsKey: 'tencent', reload: () => refresh(el, () => tencent(el)),
