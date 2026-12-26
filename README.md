@@ -393,3 +393,15 @@ cd app && DATA_DIR=./data DEMO_DATA=true node --disable-warning=ExperimentalWarn
 [![Star History Chart](https://api.star-history.com/svg?repos=sreyun/tokentally&type=Date)](https://star-history.com/#sreyun/tokentally&Date)
 
 </div>
+
+<!-- SREYUN_WECHAT_QR:START -->
+---
+
+## 关注思锐云公众号
+
+扫码关注 **思锐云 SREYUN** 微信公众号，获取版本发布通知、私有化部署实践与商业支持咨询：
+
+<p align="center">
+  <img src="https://www.sreyun.com/static/site/img/wechat-qr.jpg" alt="思锐云微信公众号" width="160" />
+</p>
+<!-- SREYUN_WECHAT_QR:END -->
