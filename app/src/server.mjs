@@ -22,6 +22,10 @@ import { normalizeSmtp, parseRecipients } from './smtp.mjs';
 import { ShareService, filterData, SHARE_DAYS } from './share.mjs';
 import { scopePredicate } from './overview-mail.mjs';
 import { loadMasterKey, hashPassword, verifyPassword, burnPasswordCheck, checkPasswordPolicy, randomPassword, maskId, sha256 } from './crypto.mjs';
+import {
+  verifyLicenseToken, loadEnvLicense, hubUrl, machineCode, activateOnline,
+  upgradePageHtml, licenseUpgradeHint, PRO_LIMITS, PRODUCT_CODE, DEFAULT_HUB_URL,
+} from './license.mjs';
 
 const VERSION = '1.11.0';
 
@@ -1102,7 +1106,68 @@ route('POST', '/api/me/password', async (req, res, ctx) => {
   return json(req, res, 200, { ok: true });
 }, { allowMustChange: true });
 
-route('GET', '/api/status', async (req, res, ctx) => json(req, res, 200, { ...statusOut({ admin: ctx.user.role === 'admin' }), ...(ctx.user.role === 'admin' ? { ipHint: ipHint(req) } : {}) }));
+route('GET', '/api/status', async (req, res, ctx) => json(req, res, 200, { ...statusOut({ admin: ctx.user.role === 'admin' }), license: licenseOut(), ...(ctx.user.role === 'admin' ? { ipHint: ipHint(req) } : {}) }));
+
+function currentLicense() {
+  if (demoActive()) {
+    return { edition: 'pro', state: 'demo', reason: '演示模式已开放全部 Pro 能力', limits: PRO_LIMITS, claims: null };
+  }
+  const saved = store.getSetting('license_token', '') || loadEnvLicense();
+  return verifyLicenseToken(saved);
+}
+function licenseOut() {
+  const st = currentLicense();
+  const base = hubUrl() || DEFAULT_HUB_URL;
+  return {
+    edition: st.edition,
+    state: st.state,
+    reason: st.reason || '',
+    serial: st.claims?.serial || '',
+    customer: st.claims?.customer || '',
+    expiresAt: st.expiresAt || null,
+    perpetual: !!st.perpetual,
+    limits: st.limits,
+    machineCode: machineCode(config.dataDir),
+    buyUrl: `${base}/products/${PRODUCT_CODE}#plans`,
+    upgradePath: '/upgrade',
+  };
+}
+route('GET', '/upgrade', async (req, res) => {
+  const out = licenseOut();
+  return send(req, res, 200, upgradePageHtml({ status: out, buyUrl: out.buyUrl, machineId: out.machineCode }), 'text/html; charset=utf-8');
+}, { public: true });
+route('GET', '/api/admin/license', async (req, res) => json(req, res, 200, licenseOut()), { admin: true });
+route('PUT', '/api/admin/license', async (req, res, ctx) => {
+  const b = await readJson(req, 64 * 1024);
+  const tok = String(b?.license || '').trim();
+  const chk = verifyLicenseToken(tok);
+  if (chk.state !== 'valid' && chk.state !== 'grace') throw new HttpError(400, chk.reason || 'License 校验失败');
+  store.setSetting('license_token', tok);
+  store.audit(ctx.user.username, ctx.ip, 'license.install', { edition: chk.edition, serial: chk.claims?.serial || null });
+  return json(req, res, 200, licenseOut());
+}, { admin: true });
+route('POST', '/api/admin/license/activate', async (req, res, ctx) => {
+  const b = await readJson(req, 16 * 1024);
+  const email = String(b?.email || '').trim(), password = String(b?.password || ''), activationCode = String(b?.activationCode || b?.activation_code || '').trim();
+  if (!email || !password || !activationCode) throw new HttpError(400, '请填写思锐云商店账号邮箱、密码和激活码');
+  const mc = machineCode(config.dataDir);
+  let resAct;
+  try {
+    resAct = await activateOnline({ email, password, totp: String(b?.totp || '').trim(), activationCode, machineId: mc });
+  } catch (e) {
+    throw new HttpError(422, e.message || '在线激活失败');
+  }
+  const chk = verifyLicenseToken(resAct.license);
+  if (chk.state !== 'valid' && chk.state !== 'grace') throw new HttpError(400, chk.reason || '签发的 License 校验失败');
+  store.setSetting('license_token', resAct.license);
+  store.audit(ctx.user.username, ctx.ip, 'license.activate', { edition: chk.edition, serial: resAct.serial || chk.claims?.serial || null });
+  return json(req, res, 200, licenseOut());
+}, { admin: true });
+route('DELETE', '/api/admin/license', async (req, res, ctx) => {
+  store.setSetting('license_token', '');
+  store.audit(ctx.user.username, ctx.ip, 'license.remove', null);
+  return json(req, res, 200, licenseOut());
+}, { admin: true });
 /* 分析数据：按“数据版本 + 日期 + 查询参数”生成 ETag，数据未变化时返回 304，避免轮询刷新时重复下载 */
 /* 同一 ETag 的响应体（JSON + gzip）缓存在内存中：多个用户 / 标签页、轮询刷新时不再重复查询与压缩（LRU，最多 8 份） */
 /* 缓存按总字节数限制（而不只是条数）：长日期范围的响应可能很大，8 份同时留在内存中会超出容器内存 */
@@ -1248,6 +1313,8 @@ route('PUT', '/api/admin/budgets', async (req, res, ctx) => {
     if (Number.isNaN(m)) throw new HttpError(400, `API Key ${id} 的预算金额无效`);
     if (m != null) keys[id] = m;
   }
+  const lic = currentLicense();
+  if (Object.keys(keys).length > lic.limits.maxKeyBudgets) throw new HttpError(402, licenseUpgradeHint(`超过 ${lic.limits.maxKeyBudgets} 条 API Key 预算`));
   if (Object.keys(keys).length > 2000) throw new HttpError(400, '预算条目过多');
   // 成本中心预算：键为成本中心名称（与 Key 标签相同的规范化：去掉首尾空白、最多 40 字）或 NO_CC（未分配成本中心）。
   // 与已有成本中心标签完全相同的名称原样接受：旧版本保存的标签可能以空白或半个表情结尾（在第 40 个字符处截断），
@@ -1261,6 +1328,7 @@ route('PUT', '/api/admin/budgets', async (req, res, ctx) => {
     if (Number.isNaN(m)) throw new HttpError(400, `成本中心「${name === NO_CC ? '未分配成本中心' : name}」的预算金额无效`);
     if (m != null) cc.set(name, m);
   }
+  if (cc.size > lic.limits.maxCostCenters) throw new HttpError(402, licenseUpgradeHint(`超过 ${lic.limits.maxCostCenters} 个成本中心预算`));
   if (cc.size > MAX_CC_BUDGETS) throw new HttpError(400, `成本中心预算最多 ${MAX_CC_BUDGETS} 个`);
   // 请求中没有 costCenters 字段（只认识总预算与 Key 预算的旧页面缓存或脚本）时保留已保存的成本中心预算，不能静默清空
   const costCenters = Object.hasOwn(b, 'costCenters') ? Object.fromEntries(cc) : store.budgets().costCenters;
@@ -1409,6 +1477,9 @@ route('PUT', '/api/admin/key-model-auth', async (req, res, ctx) => {
   const rawIds = Array.isArray(b.keyIds) ? b.keyIds : [];
   const keyIds = [...new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean))];
   if (!keyIds.length) throw new HttpError(400, '请至少选择一个 API Key');
+  if (keyIds.length > 1 && !currentLicense().limits.allowBatchModelAuth) {
+    throw new HttpError(402, licenseUpgradeHint('批量 API Key 模型授权'));
+  }
   if (keyIds.length > 100) throw new HttpError(400, '单次最多同时授权 100 个 API Key');
   for (const id of keyIds) if (!KEY_ID_RE.test(id) || id === '__none__') throw new HttpError(400, `API Key ID 无效：${id.slice(0, 40)}`);
 
@@ -1540,6 +1611,8 @@ route('GET', '/api/admin/cost-centers', async (req, res) => json(req, res, 200, 
 route('PUT', '/api/admin/cost-centers', async (req, res, ctx) => {
   const b = await readJson(req, 256 * 1024);
   if (!obj(b) || !Array.isArray(b.items)) throw new HttpError(400, '成本中心配置格式不正确');
+  const maxCc = currentLicense().limits.maxCostCenters;
+  if (b.items.length > maxCc) throw new HttpError(402, licenseUpgradeHint(`超过 ${maxCc} 个成本中心`));
   if (b.items.length > MAX_CC_BUDGETS) throw new HttpError(400, `成本中心最多 ${MAX_CC_BUDGETS} 个`);
   const cfg = store.costCenterConfig(), existing = new Set([...cfg.items, ...cfg.unlisted]);
   const items = [], names = new Set(), froms = new Set();
@@ -1794,6 +1867,7 @@ route('GET', '/api/admin/shares', async (req, res, ctx) => {
 }, { admin: true });
 /** 手动生成分享链接（全部范围）：指定账期或日期范围；链接只在本次响应中返回一次 */
 route('POST', '/api/admin/shares', async (req, res, ctx) => {
+  if (!currentLicense().limits.allowShareLinks) throw new HttpError(402, licenseUpgradeHint('只读分享报表链接'));
   if (!shares.available) throw new HttpError(400, '请先设置环境变量 PUBLIC_URL（系统对外访问地址），才能生成分享链接');
   const b = await readJson(req, 4096), today = todayIn(config.billTz);
   let spec;
@@ -2120,6 +2194,10 @@ async function handle(req, res) {
     return sendFile(req, res, PRIVATE_ROUTES[p]);
   }
   if (method === 'GET' && p === '/share') return sendShareShell(req, res);
+  if (method === 'GET' && p === '/upgrade') {
+    const out = licenseOut();
+    return send(req, res, 200, upgradePageHtml({ status: out, buyUrl: out.buyUrl, machineId: out.machineCode }), 'text/html; charset=utf-8');
+  }
   if (method === 'GET' && MODULE_RE.test(p)) {
     // 前端模块：登录会话或有效的分享会话
     if (!session && !shares.session(shareSid(req)).link) return send(req, res, 401, 'Unauthorized', 'text/plain; charset=utf-8');
