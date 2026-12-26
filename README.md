@@ -23,6 +23,16 @@
 
 ---
 
+<!--  -->
+## 在线演示与最新版本（v1.11.0）
+
+- **在线体验**：https://tokentally.demo.sreyun.com （只读演示账号：`demo` / 密码：`Sreyun@2026`（别名：`https://token.demo.sreyun.com`，内置虚构演示账单））
+- **产品官网**：https://www.sreyun.com/product/tokentally.html · **全部产品演示中心**：https://index.demo.sreyun.com
+- **近期迭代亮点**：
+- `v1.11.0` 新增阿里云百炼与腾讯云 TokenHub API Key 单个及批量模型授权治理能力
+- `v1.10.16–v1.10.18` 优化飞书推送排行卡片排版与成本中心分页统计，置顶成本中心与产生用量的 API Key 全量展示
+<!--  -->
+
 ## 为什么需要 TokenTally
 
 公司里的大模型 API Key 越来越多：客服、营销、研发、数据分析各自申请，分布在阿里云、腾讯云多个账号和业务空间里。月底账单出来时，财务和负责人常常面对这些问题：
