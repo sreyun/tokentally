@@ -381,12 +381,15 @@ function renderNav() {
   try { govCount = state.data ? Gov.computeFindings().filter(f => f.severity !== 'low').length : 0; } catch { /* ignore */ }
   const badge = { keys: state.apiKeys.size || '', governance: govCount || '' };
   const active = ROUTES[route.name].nav || route.name;
+  const lic = state.status?.license || {};
+  const licBadge = lic.edition && lic.edition !== 'community' ? String(lic.edition).toUpperCase() : '升级';
+  const upgradeItem = SHARE ? '' : `<a class="nav-item" href="/upgrade" title="商业授权中心 · 在线激活与离线 .lic 导入"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 2.5 4.5 5.5v6c0 5 3.3 8.5 7.5 10 4.2-1.5 7.5-5 7.5-10v-6z"/><path d="M9 12l2 2 4-4"/></svg><span>授权中心</span><em class="badge">${esc(licBadge)}</em></a>`;
   $('#nav').innerHTML = (SHARE ? SHARE_NAV : NAV).map(n => {
     if (typeof n === 'object') return n.admin && !isAdmin() ? '' : `<div class="nav-sec">${n.sec}</div>`;
     const r = ROUTES[n];
     if (r.admin && !isAdmin()) return '';
     return `<button class="nav-item" data-go="#/${n}" ${active === n ? 'aria-current="page"' : ''} title="${esc(r.label)}">${icon(r.icon)}<span>${r.label}</span>${badge[n] ? `<em class="badge">${badge[n]}</em>` : ''}</button>`;
-  }).join('');
+  }).join('') + upgradeItem;
 }
 function renderTitle(r) {
   let title = r.label;
@@ -405,9 +408,8 @@ function renderSideFoot() {
   $('#brandName').textContent = b.name || '大模型费用分析';
   $('#brandSub').textContent = b.subtitle || '';
   const d = s.data;
-  const lic = s.license || {};
-  const licLabel = lic.edition && lic.edition !== 'community' ? `${String(lic.edition).toUpperCase()} 商业版` : '社区版 · 升级 Pro';
-  $('#sideFoot').innerHTML = `<a href="/upgrade" class="side-card" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;text-decoration:none;color:inherit;border:1px solid var(--accent,#2563eb);background:color-mix(in srgb,var(--accent,#2563eb) 8%,transparent);font-weight:600"><span>授权中心 · ${esc(licLabel)}</span><span>↗</span></a><div class="side-card"><b>数据范围</b><br>${d.minDay ? `${esc(d.minDay)} ~ ${esc(d.maxDay)}` : '尚无账单数据'}<br>日账单 ${Number(d.dailyLines || 0).toLocaleString()} 条 · ${d.cycles.length} 个账期<br>时区 ${esc(s.tz)} · v${esc(s.version)}</div>`;
+  $('#sideFoot').innerHTML = `<div class="side-card"><b>数据范围</b><br>${d.minDay ? `${esc(d.minDay)} ~ ${esc(d.maxDay)}` : '尚无账单数据'}<br>日账单 ${Number(d.dailyLines || 0).toLocaleString()} 条 · ${d.cycles.length} 个账期<br>时区 ${esc(s.tz)} · v${esc(s.version)}</div>`;
+  renderNav();
 }
 
 /* ---------------- 周期 ---------------- */
