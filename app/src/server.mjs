@@ -24,7 +24,7 @@ import { scopePredicate } from './overview-mail.mjs';
 import { loadMasterKey, hashPassword, verifyPassword, burnPasswordCheck, checkPasswordPolicy, randomPassword, maskId, sha256 } from './crypto.mjs';
 import {
   verifyLicenseToken, loadEnvLicense, hubUrl, machineCode, activateOnline,
-  upgradePageHtml, licenseUpgradeHint, PRO_LIMITS, PRODUCT_CODE, DEFAULT_HUB_URL,
+  upgradePageHtml, upgradePageJs, licenseUpgradeHint, PRO_LIMITS, PRODUCT_CODE, DEFAULT_HUB_URL,
 } from './license.mjs';
 
 const VERSION = '1.11.0';
@@ -1128,7 +1128,7 @@ function licenseOut() {
     perpetual: !!st.perpetual,
     limits: st.limits,
     machineCode: machineCode(config.dataDir),
-    buyUrl: `${base}/products/${PRODUCT_CODE}#plans`,
+    buyUrl: `${base}/portal/products/${PRODUCT_CODE}`,
     upgradePath: '/upgrade',
   };
 }
@@ -1136,6 +1136,7 @@ route('GET', '/upgrade', async (req, res) => {
   const out = licenseOut();
   return send(req, res, 200, upgradePageHtml({ status: out, buyUrl: out.buyUrl, machineId: out.machineCode }), 'text/html; charset=utf-8');
 }, { public: true });
+route('GET', '/upgrade.js', async (req, res) => send(req, res, 200, upgradePageJs(), 'application/javascript; charset=utf-8'), { public: true });
 route('GET', '/api/admin/license', async (req, res) => json(req, res, 200, licenseOut()), { admin: true });
 route('PUT', '/api/admin/license', async (req, res, ctx) => {
   const b = await readJson(req, 64 * 1024);
@@ -1149,7 +1150,8 @@ route('PUT', '/api/admin/license', async (req, res, ctx) => {
 route('POST', '/api/admin/license/activate', async (req, res, ctx) => {
   const b = await readJson(req, 16 * 1024);
   const email = String(b?.email || '').trim(), password = String(b?.password || ''), activationCode = String(b?.activationCode || b?.activation_code || '').trim();
-  if (!email || !password || !activationCode) throw new HttpError(400, '请填写思锐云商店账号邮箱、密码和激活码');
+  if (!activationCode) throw new HttpError(400, '请输入 20 位激活码');
+  if ((email && !password) || (!email && password)) throw new HttpError(400, '使用账号密码模式时，请同时填写思锐云商城邮箱与密码');
   const mc = machineCode(config.dataDir);
   let resAct;
   try {
@@ -2197,6 +2199,9 @@ async function handle(req, res) {
   if (method === 'GET' && p === '/upgrade') {
     const out = licenseOut();
     return send(req, res, 200, upgradePageHtml({ status: out, buyUrl: out.buyUrl, machineId: out.machineCode }), 'text/html; charset=utf-8');
+  }
+  if (method === 'GET' && p === '/upgrade.js') {
+    return send(req, res, 200, upgradePageJs(), 'application/javascript; charset=utf-8');
   }
   if (method === 'GET' && MODULE_RE.test(p)) {
     // 前端模块：登录会话或有效的分享会话

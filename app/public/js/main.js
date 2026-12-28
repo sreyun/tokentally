@@ -405,7 +405,9 @@ function renderSideFoot() {
   $('#brandName').textContent = b.name || '大模型费用分析';
   $('#brandSub').textContent = b.subtitle || '';
   const d = s.data;
-  $('#sideFoot').innerHTML = `<div class="side-card"><b>数据范围</b><br>${d.minDay ? `${esc(d.minDay)} ~ ${esc(d.maxDay)}` : '尚无账单数据'}<br>日账单 ${Number(d.dailyLines || 0).toLocaleString()} 条 · ${d.cycles.length} 个账期<br>时区 ${esc(s.tz)} · v${esc(s.version)}</div>`;
+  const lic = s.license || {};
+  const licLabel = lic.edition && lic.edition !== 'community' ? `${String(lic.edition).toUpperCase()} 商业版` : '社区版 · 升级 Pro';
+  $('#sideFoot').innerHTML = `<a href="/upgrade" class="side-card" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;text-decoration:none;color:inherit;border:1px solid var(--accent,#2563eb);background:color-mix(in srgb,var(--accent,#2563eb) 8%,transparent);font-weight:600"><span>授权中心 · ${esc(licLabel)}</span><span>↗</span></a><div class="side-card"><b>数据范围</b><br>${d.minDay ? `${esc(d.minDay)} ~ ${esc(d.maxDay)}` : '尚无账单数据'}<br>日账单 ${Number(d.dailyLines || 0).toLocaleString()} 条 · ${d.cycles.length} 个账期<br>时区 ${esc(s.tz)} · v${esc(s.version)}</div>`;
 }
 
 /* ---------------- 周期 ---------------- */

@@ -7,6 +7,9 @@ import {
   COMMUNITY_LIMITS,
   PRO_LIMITS,
   licenseUpgradeHint,
+  upgradePageHtml,
+  upgradePageJs,
+  DEFAULT_PUBLIC_KEY,
 } from './license.mjs';
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -32,12 +35,25 @@ test('valid LicenseHub Ed25519 pro token unlocks full limits', () => {
     expires_at: future,
     grace_days: 7,
   }, privateKey);
-  const r = verifyLicenseToken(tok, { keys: [publicKey] });
+  const r = verifyLicenseToken(`TOKENTALLY-LIC1.${tok}`, { keys: [publicKey] });
   assert.equal(r.edition, 'pro');
   assert.equal(r.state, 'valid');
+  assert.equal(r.perpetual, false);
   assert.deepEqual(r.limits, PRO_LIMITS);
   assert.equal(r.limits.allowBatchModelAuth, true);
   assert.equal(r.limits.allowShareLinks, true);
+});
+
+test('perpetual token with expires_at=0 marks perpetual=true', () => {
+  const tok = signLicenseToken({
+    product: 'tokentally',
+    edition: 'pro',
+    plan: 'pro-year',
+    expires_at: 0,
+  }, privateKey);
+  const r = verifyLicenseToken(`TOKENTALLY-LIC1.${tok}`, { keys: [publicKey] });
+  assert.equal(r.state, 'valid');
+  assert.equal(r.perpetual, true);
 });
 
 test('expired token inside grace keeps Pro, past grace downgrades to Community', () => {
@@ -77,4 +93,13 @@ test('wrong product or tampered signature is rejected cleanly', () => {
   assert.equal(r2.edition, 'community');
 
   assert.match(licenseUpgradeHint('批量模型授权'), /store\.sreyun\.com/);
+  assert.equal(DEFAULT_PUBLIC_KEY, '3sKt+CDovevOgFakSGyHkjOJKG29v3jc2rc3dPIsvVY=');
+});
+
+test('upgrade page complies with strict script-src self CSP', () => {
+  const html = upgradePageHtml({ status: { edition: 'community', state: 'unlicensed', limits: COMMUNITY_LIMITS }, buyUrl: 'https://store.sreyun.com/portal/products/tokentally', machineId: 'MC-TEST123456' });
+  assert.ok(!/<script(?![^>]*src=)/i.test(html), 'must not embed inline script');
+  assert.ok(!/\sonclick=/i.test(html), 'must not use inline onclick');
+  assert.match(html, /\/upgrade\.js/);
+  assert.match(upgradePageJs(), /X-CSRF-Token/);
 });

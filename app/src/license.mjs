@@ -2,15 +2,16 @@
  * LicenseHub (https://store.sreyun.com) Ed25519 商业授权校验与社区版能力收敛
  * 零第三方依赖：仅使用 Node.js 内置 node:crypto。
  *
- * 格式与思锐云 LicenseHub 统一协议一致：<base64url(json)>.<base64url(ed25519_sig)>
+ * 支持 3 段 prefixed-token（TOKENTALLY-LIC1.<payload>.<sig>）与 2 段（<payload>.<sig>）。
  * 缺省 / 过期 / 无效授权绝不锁死系统或删除数据，仅平滑回退至开源社区版。
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 
 export const PRODUCT_CODE = 'tokentally';
 export const DEFAULT_HUB_URL = 'https://store.sreyun.com';
-export const DEFAULT_PUBLIC_KEY = 'neuCnGDwyz27+rC5THk0LS3/sTPoGfCXX4HI62GHiMo=';
+export const DEFAULT_PUBLIC_KEY = '3sKt+CDovevOgFakSGyHkjOJKG29v3jc2rc3dPIsvVY=';
 
 // Ed25519 SubjectPublicKeyInfo (SPKI) ASN.1 DER 前缀（12 字节 + 32 字节原始公钥 = 44 字节）
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
@@ -87,6 +88,10 @@ function parseTime(v) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+function escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 /**
  * 离线校验 LicenseHub 签发的 Ed25519 Token（同时兼容 3 段 prefixed-token `TOKENTALLY-LIC1.<payload>.<sig>` 与 2 段 `<payload>.<sig>`）。
  */
@@ -116,7 +121,6 @@ export function verifyLicenseToken(token, { keys = trustedPublicKeys(), now = ne
   if (claims.alg && String(claims.alg).toLowerCase() !== 'ed25519') {
     return { edition: 'community', state: 'invalid', reason: `不支持的签名算法：${claims.alg}`, limits: COMMUNITY_LIMITS, claims: null };
   }
-  // 兼容两种签名载荷（原始 JSON 字节，与 OpsBuddy/LicenseHub 一致；或 base64url 字符串）
   const payloadStrBuf = Buffer.from(parts[0], 'utf8');
   const verified = keys.some(k => {
     try {
@@ -134,8 +138,9 @@ export function verifyLicenseToken(token, { keys = trustedPublicKeys(), now = ne
 
   const rawEdition = String(claims.edition || claims.plan || 'pro').toLowerCase();
   const edition = rawEdition.startsWith('enterprise') ? 'enterprise' : rawEdition.startsWith('community') || rawEdition.startsWith('free') ? 'community' : 'pro';
-  const perpetual = claims.perpetual === true;
-  const expiresAt = perpetual ? null : parseTime(claims.expires_at || claims.expires);
+  const parsedExp = parseTime(claims.expires_at || claims.expires);
+  const perpetual = claims.perpetual === true || !parsedExp;
+  const expiresAt = perpetual ? null : parsedExp;
   const graceDays = Number.isFinite(Number(claims.grace_days)) ? Math.max(0, Math.min(90, Number(claims.grace_days))) : 7;
 
   if (!perpetual && expiresAt) {
@@ -148,6 +153,7 @@ export function verifyLicenseToken(token, { keys = trustedPublicKeys(), now = ne
         limits: COMMUNITY_LIMITS,
         claims,
         expiresAt: expiresAt.toISOString(),
+        perpetual: false,
       };
     }
     if (now > expiresAt) {
@@ -159,6 +165,7 @@ export function verifyLicenseToken(token, { keys = trustedPublicKeys(), now = ne
         claims,
         expiresAt: expiresAt.toISOString(),
         rightsUntil: graceUntil.toISOString(),
+        perpetual: false,
       };
     }
   }
@@ -184,8 +191,8 @@ export function signLicenseToken(claims, privateKeyPemOrObj) {
 }
 
 export function licenseUpgradeHint(featureDesc, url = hubUrl()) {
-  const buy = (url || DEFAULT_HUB_URL) + `/products/${PRODUCT_CODE}#plans`;
-  return `${featureDesc}属于 TokenTally Pro 订阅版能力（¥39.9/月 或 ¥399/年，支持微信/支付宝），请前往 ${buy} 扫码订阅后在本机 /upgrade 页面一键激活`;
+  const buy = (url || DEFAULT_HUB_URL) + `/portal/products/${PRODUCT_CODE}`;
+  return `${featureDesc}属于 TokenTally Pro 商业版能力（¥39.9/月 或 ¥399/年，免登录直达微信/支付宝），请前往本机 /upgrade 一键订阅并激活（商城：${buy}）`;
 }
 
 export function machineCode(seed = '') {
@@ -193,11 +200,28 @@ export function machineCode(seed = '') {
   return `MC-${h}`;
 }
 
-export async function activateOnline({ email, password, totp = '', activationCode, machineId, machineName = 'TokenTally', baseUrl = hubUrl() }) {
+export async function activateOnline({ email = '', password = '', totp = '', activationCode, machineId, machineName = os.hostname() || 'TokenTally', baseUrl = hubUrl() }) {
   const base = (baseUrl || DEFAULT_HUB_URL).replace(/\/+$/, '');
+  if (!email && !password) {
+    const actRes = await fetch(`${base}/api/v1/client/activate-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': `${PRODUCT_CODE}-licclient/2` },
+      body: JSON.stringify({
+        product: PRODUCT_CODE,
+        activation_code: activationCode,
+        machine_code: machineId,
+        machine_name: machineName,
+      }),
+    });
+    const actData = await actRes.json().catch(() => ({}));
+    if (!actRes.ok || !actData.file) {
+      throw new Error(actData?.error?.message || `在线激活失败（HTTP ${actRes.status}）`);
+    }
+    return { serial: actData.serial || '', license: actData.file };
+  }
   const loginRes = await fetch(`${base}/api/v1/client/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'User-Agent': `${PRODUCT_CODE}-licclient/1` },
+    headers: { 'Content-Type': 'application/json', 'User-Agent': `${PRODUCT_CODE}-licclient/2` },
     body: JSON.stringify({ email, password, totp_code: totp, label: `${PRODUCT_CODE}@${machineName}` }),
   });
   const loginData = await loginRes.json().catch(() => ({}));
@@ -208,7 +232,7 @@ export async function activateOnline({ email, password, totp = '', activationCod
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'User-Agent': `${PRODUCT_CODE}-licclient/1`,
+      'User-Agent': `${PRODUCT_CODE}-licclient/2`,
       Authorization: `Bearer ${loginData.token}`,
     },
     body: JSON.stringify({
@@ -226,39 +250,347 @@ export async function activateOnline({ email, password, totp = '', activationCod
 }
 
 export function upgradePageHtml({ status, buyUrl, machineId }) {
+  const hub = hubUrl() || DEFAULT_HUB_URL;
   const isPro = status.edition !== 'community';
-  const badge = isPro ? `当前版本：${status.edition.toUpperCase()}（有效）` : '当前版本：开源社区版（免费）';
+  let pillCls = 'pill-comm', pillText = '开源社区版 · 免费';
+  if (status.state === 'demo') { pillCls = 'pill-demo'; pillText = '演示模式 · Pro 能力已开放'; }
+  else if (status.state === 'grace') { pillCls = 'pill-warn'; pillText = `${String(status.edition).toUpperCase()} · 宽限期内（请尽快续费）`; }
+  else if (isPro && status.state === 'valid') { pillCls = 'pill-ok'; pillText = `${String(status.edition).toUpperCase()} 商业版 · 已激活`; }
+  else if (status.state === 'expired') { pillCls = 'pill-warn'; pillText = '授权已过期 · 已平滑回退社区版'; }
+
+  const lim = status.limits || COMMUNITY_LIMITS;
+  const metaHtml = (status.serial || status.customer || status.perpetual || status.expiresAt)
+    ? `<div class="hero-meta"><span>序列号 <strong>${escHtml(status.serial || '—')}</strong></span><span>授权主体 <strong>${escHtml(status.customer || '—')}</strong></span><span>有效期 <strong>${status.perpetual ? '永久有效（买断版）' : escHtml(String(status.expiresAt || '—').slice(0, 10))}</strong></span><span>验签 <strong>✓ Ed25519 官方公钥</strong></span></div>`
+    : '';
+  const reasonHtml = status.reason && status.state !== 'demo' ? `<div class="hero-note">${escHtml(status.reason)}</div>` : '';
+  const removeBtn = (status.serial || (isPro && status.state !== 'demo'))
+    ? '<button type="button" class="btn btn-danger-ghost" id="btnRemove">移除当前授权</button>'
+    : '';
+
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TokenTally Pro 升级与激活</title>
+<title>授权中心 · TokenTally 大模型费用分析</title>
 <style>
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#0b1020;color:#e8eefc;margin:0;padding:32px 16px}
-.wrap{max-width:760px;margin:0 auto}.card{background:#131b31;border:1px solid #243152;border-radius:14px;padding:24px;margin-bottom:18px}
-h1{font-size:24px;margin:0 0 8px}h2{font-size:16px;margin:0 0 12px}.muted{color:#94a7cf;font-size:13px;line-height:1.6}
-.pill{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;background:${isPro ? '#113b2d;color:#6ee7b7' : '#1c2b4f;color:#93c5fd'};margin-bottom:14px}
-.price{font-size:28px;font-weight:700;color:#60a5fa;margin:8px 0}.btn{display:inline-block;background:#2563eb;color:#fff;text-decoration:none;border:0;border-radius:8px;padding:10px 18px;font-size:14px;font-weight:600;cursor:pointer}
-.btn:hover{background:#1d4ed8}.btn.sec{background:#1e293b}input,textarea{width:100%;box-sizing:border-box;background:#0b1224;border:1px solid #2c3c63;color:#e8eefc;border-radius:8px;padding:10px;margin:6px 0 12px;font-size:13px}
-ul{padding-left:18px;margin:8px 0 16px;color:#c7d6f5;font-size:13px;line-height:1.8}.msg{margin-top:10px;font-size:13px}
-</style></head><body><div class="wrap">
-<div class="card"><span class="pill">${badge}</span><h1>升级 TokenTally Pro</h1>
-<p class="price">¥39.9 <span style="font-size:14px;font-weight:400;color:#94a7cf">/ 月 · 年付仅 ¥399（支持微信支付 / 支付宝）</span></p>
-<ul><li>解除 10 个成本中心与 10 条预算上限（支持 500 成本中心 / 2000 条 Key 预算）</li><li>解锁阿里云百炼 / 腾讯云 TokenHub <strong>批量 API Key 模型授权</strong></li><li>解锁<strong>只读交互式分享报表链接</strong>与商业使用授权</li><li>到期不锁数据，平滑回退社区版</li></ul>
-<a class="btn" href="${buyUrl}" target="_blank" rel="noopener">微信 / 支付宝立即购买激活码 ↗</a>
-<a class="btn sec" href="/" style="margin-left:8px">返回控制台</a></div>
-<div class="card"><h2>方式一：10 秒一键在线激活（推荐）</h2>
-<p class="muted">在思锐云商店付款获得激活码后，直接填写以下信息即可自动签发并生效（密码不落盘）：</p>
-<input id="email" placeholder="思锐云商店账号邮箱"><input id="pwd" type="password" placeholder="思锐云商店密码">
-<input id="code" placeholder="购买获得的激活码（如 SREYUN-XXXX-XXXX）">
-<button class="btn" onclick="actOnline()">一键在线激活</button><div id="m1" class="msg"></div></div>
-<div class="card"><h2>方式二：离线粘贴 License 激活</h2>
-<p class="muted">本机安装标识：<code>${machineId}</code>（无外网环境可在商店「离线激活」后粘贴 License 文本）：</p>
-<textarea id="lic" rows="4" placeholder="粘贴 License Token..."></textarea>
-<button class="btn" onclick="actPaste()">立即生效</button><div id="m2" class="msg"></div></div>
-</div><script>
-async function actOnline(){const m=document.getElementById('m1');m.textContent='正在激活...';
-const r=await fetch('/api/admin/license/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email.value,password:pwd.value,activationCode:code.value})});
-const d=await r.json().catch(()=>({}));m.textContent=r.ok?'激活成功！正在刷新...':(d.error||'激活失败，请确认已用管理员登录本系统');if(r.ok)setTimeout(()=>location.reload(),900);}
-async function actPaste(){const m=document.getElementById('m2');m.textContent='正在校验...';
-const r=await fetch('/api/admin/license',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({license:lic.value})});
-const d=await r.json().catch(()=>({}));m.textContent=r.ok?'激活成功！正在刷新...':(d.error||'激活失败，请确认已用管理员登录本系统');if(r.ok)setTimeout(()=>location.reload(),900);}
-</script></body></html>`;
+:root{--bg:#f4f7fe;--card:#ffffff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--brand-dark:#1d4ed8;--ok:#059669;--warn:#d97706;--err:#dc2626;--radius:16px}
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+.topbar{background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.topbar-in{max-width:1080px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;color:var(--ink);text-decoration:none}
+.brand-dot{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#2563eb,#4f46e5);color:#fff;display:grid;place-items:center;font-weight:800;font-size:13px}
+.top-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 20px 56px}
+.hero{background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 60%,#2563eb 100%);color:#fff;border-radius:20px;padding:28px 30px;box-shadow:0 20px 44px -20px rgba(15,23,42,.45);margin-bottom:24px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600;margin-bottom:12px}
+.pill-comm{background:rgba(255,255,255,.15);color:#e2e8f0}.pill-ok{background:rgba(16,185,129,.22);color:#a7f3d0;border:1px solid rgba(16,185,129,.35)}
+.pill-warn{background:rgba(245,158,11,.24);color:#fde68a;border:1px solid rgba(245,158,11,.35)}.pill-demo{background:rgba(99,102,241,.28);color:#c7d2fe}
+.hero h1{margin:0 0 6px;font-size:26px;letter-spacing:-.02em}.hero p{margin:0;color:rgba(226,232,240,.88);font-size:14px}
+.hero-meta{display:flex;flex-wrap:wrap;gap:18px;margin-top:16px;padding-top:16px;border-top:1px solid rgba(255,255,255,.14);font-size:13px;color:rgba(226,232,240,.82)}
+.hero-meta strong{color:#fff;font-weight:600;margin-left:4px}
+.hero-note{margin-top:12px;background:rgba(255,255,255,.12);border-radius:10px;padding:9px 12px;font-size:13px;color:#fef3c7}
+.quota-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:18px}
+.quota{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:11px 14px}
+.quota span{display:block;font-size:11px;color:rgba(226,232,240,.75)}.quota b{display:block;font-size:15px;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums}
+.sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:26px 0 14px;flex-wrap:wrap}
+.sec-head h2{margin:0;font-size:18px;font-weight:700}.sec-head p{margin:2px 0 0;font-size:13px;color:var(--muted)}
+.plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.plan{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px;display:flex;flex-direction:column;position:relative;transition:transform .16s ease,box-shadow .16s ease}
+.plan:hover{transform:translateY(-2px);box-shadow:0 16px 32px -18px rgba(37,99,235,.28)}
+.plan.rec{border:2px solid var(--brand);box-shadow:0 18px 36px -20px rgba(37,99,235,.35)}
+.ribbon{position:absolute;top:14px;right:14px;background:linear-gradient(135deg,#2563eb,#1d4ed8);color:#fff;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px}
+.plan-name{font-size:16px;font-weight:700;margin:0 0 4px}.plan-sub{font-size:12px;color:var(--muted);margin:0 0 14px}
+.price{font-size:30px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin:0 0 14px;color:var(--ink)}
+.price small{font-size:13px;font-weight:500;color:var(--muted);margin-left:4px}
+.feat{list-style:none;padding:0;margin:0 0 18px;flex:1;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#334155}
+.feat li::before{content:"✓";color:var(--ok);font-weight:700;margin-right:8px}
+.dual{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;box-shadow:0 12px 28px -18px rgba(15,23,42,.1)}
+.card h3{margin:0 0 6px;font-size:17px;font-weight:700;display:flex;align-items:center;gap:8px}
+.step-tag{background:#eff6ff;color:var(--brand);font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px}
+.muted{color:var(--muted);font-size:13px;margin:0 0 16px}
+label.lbl{display:block;font-size:12px;font-weight:600;color:#334155;margin:10px 0 6px}
+input,textarea{width:100%;background:#f8fafc;border:1px solid #cbd5e1;color:var(--ink);border-radius:10px;padding:11px 13px;font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus,textarea:focus{background:#fff;border-color:var(--brand);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.code-inp{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:16px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;text-align:center}
+.mc-box{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:14px}
+.mc-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:700;color:var(--ink);word-break:break-all}
+.dropzone{border:1.5px dashed #93c5fd;background:#f8fbff;border-radius:12px;padding:16px;text-align:center;cursor:pointer;transition:background .15s,border-color .15s;margin-bottom:12px}
+.dropzone:hover,.dropzone.drag{background:#eff6ff;border-color:var(--brand)}
+.dropzone strong{display:block;font-size:13px;color:var(--brand)}.dropzone span{font-size:12px;color:var(--muted)}
+.file-badge{display:none;margin-top:8px;font-size:12px;font-weight:600;color:var(--ok)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;transition:background .15s}
+.btn:disabled{opacity:.6;cursor:not-allowed}
+.btn-primary{background:var(--brand);color:#fff}.btn-primary:hover{background:var(--brand-dark)}
+.btn-soft{background:#eff6ff;color:var(--brand)}.btn-soft:hover{background:#dbeafe}
+.btn-outline{background:#fff;color:var(--ink);border:1px solid #cbd5e1}.btn-outline:hover{background:#f8fafc}
+.btn-danger-ghost{background:#fef2f2;color:var(--err);border:1px solid #fecaca}.btn-danger-ghost:hover{background:#fee2e2}
+.btn-full{width:100%}.btn-sm{padding:7px 11px;font-size:12px;border-radius:8px}
+.btn-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+details.legacy{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+details.legacy summary{cursor:pointer;font-size:12px;color:var(--muted);user-select:none}
+.msg{margin-top:12px;font-size:13px;padding:10px 12px;border-radius:10px;display:none}
+.msg.show{display:block}.msg.ok{background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0}.msg.err{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}.msg.info{background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe}
+.trust{margin-top:24px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.trust-item{background:#fff;border:1px solid var(--line);border-radius:12px;padding:13px 15px;font-size:12px;color:var(--muted)}
+.trust-item b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
+@media(max-width:860px){.plans,.dual,.quota-grid,.trust{grid-template-columns:1fr}}
+</style></head><body>
+<header class="topbar"><div class="topbar-in">
+  <a class="brand" href="/"><span class="brand-dot">TT</span><span>TokenTally · 思锐云授权中心</span></a>
+  <div class="top-acts">
+    <a class="btn btn-outline btn-sm" href="/">← 返回费用看板</a>
+    <a class="btn btn-soft btn-sm" href="${escHtml(buyUrl || `${hub}/portal/products/tokentally`)}" target="_blank" rel="noopener">思锐云授权商城 ↗</a>
+  </div>
+</div></header>
+<main class="wrap" id="upgradeApp"
+  data-activate-url="/api/admin/license/activate"
+  data-install-url="/api/admin/license"
+  data-install-method="PUT"
+  data-delete-url="/api/admin/license"
+  data-csrf-mode="tokentally"
+  data-login-url="/login">
+  <section class="hero">
+    <span class="pill ${pillCls}">${pillText}</span>
+    <h1>TokenTally 多云大模型费用治理授权</h1>
+    <p>免登录直达微信 / 支付宝付款，付款后 3 秒认领获取 20 位激活码，或导出内网离线 .lic 授权文件。</p>
+    <div class="quota-grid">
+      <div class="quota"><span>成本中心上限</span><b>${lim.maxCostCenters} 个</b></div>
+      <div class="quota"><span>API Key 预算上限</span><b>${lim.maxKeyBudgets} 条</b></div>
+      <div class="quota"><span>批量 Key 模型授权</span><b>${lim.allowBatchModelAuth ? '已解锁' : '需 Pro 授权'}</b></div>
+      <div class="quota"><span>只读交互式分享链接</span><b>${lim.allowShareLinks ? '已解锁' : '需 Pro 授权'}</b></div>
+    </div>
+    ${metaHtml}${reasonHtml}
+  </section>
+
+  <div class="sec-head">
+    <div><h2>选择版本并快速下单</h2><p>点击即可免登录直达微信 / 支付宝收银台，付款完成立即签发激活码与离线 .lic 文件。</p></div>
+    <a class="btn btn-outline btn-sm" href="${escHtml(hub)}/portal/products/tokentally" target="_blank" rel="noopener">对比全部规格与企业定制 ↗</a>
+  </div>
+  <section class="plans">
+    <div class="plan">
+      <div class="plan-name">Pro 订阅版 · 月付</div>
+      <div class="plan-sub">按月灵活订阅，随时可停，绝不自动扣款</div>
+      <div class="price">¥39.9<small>/ 月</small></div>
+      <ul class="feat">
+        <li>最高 500 个成本中心 / 2000 条 API Key 预算</li>
+        <li>解锁阿里云百炼 / 腾讯云批量 Key 模型授权</li>
+        <li>解锁只读交互式财务分享报表链接</li>
+      </ul>
+      <a class="btn btn-outline btn-full" href="${escHtml(hub)}/portal/checkout?product=tokentally&amp;plan=pro-month&amp;currency=CNY" target="_blank" rel="noopener">⚡ 免登录直接支付</a>
+    </div>
+    <div class="plan rec">
+      <span class="ribbon">推荐 · 省 2 个月</span>
+      <div class="plan-name">Pro 订阅版 · 年付</div>
+      <div class="plan-sub">立省 ¥79.8，支持开具企业增值税电子发票</div>
+      <div class="price">¥399<small>/ 年</small></div>
+      <ul class="feat">
+        <li>解除 10 个成本中心 / 10 条预算社区版限制</li>
+        <li>全量解锁批量模型授权与外部报表分享</li>
+        <li>支持内网离线 .lic 验签与 7 天续费宽限</li>
+      </ul>
+      <a class="btn btn-primary btn-full" href="${escHtml(hub)}/portal/checkout?product=tokentally&amp;plan=pro-sub-year&amp;currency=CNY" target="_blank" rel="noopener">⚡ 免登录直接支付</a>
+    </div>
+    <div class="plan">
+      <div class="plan-name">专业版 · 企业年付</div>
+      <div class="plan-sub">面向中大型研发与 FinOps 团队，含专属服务支持</div>
+      <div class="price">¥3,800<small>/ 年</small></div>
+      <ul class="feat">
+        <li>包含 TokenTally Pro 全部商业版能力</li>
+        <li>多云多账号账单治理方案与企业级 SLA 支持</li>
+        <li>支持私有化离线部署与商业合规授权证书</li>
+      </ul>
+      <a class="btn btn-soft btn-full" href="${escHtml(hub)}/portal/checkout?product=tokentally&amp;plan=pro-year&amp;currency=CNY" target="_blank" rel="noopener">⚡ 免登录直接支付</a>
+    </div>
+  </section>
+
+  <div class="sec-head">
+    <div><h2>激活本机授权</h2><p>支持外网 3 秒一键激活，也支持纯内网环境离线导入 .lic 授权文件（需以管理员身份登录本平台）。</p></div>
+  </div>
+  <section class="dual">
+    <div class="card">
+      <h3><span class="step-tag">方式一 · 推荐</span> 在线一键激活</h3>
+      <p class="muted">粘贴思锐云商城付款后获取的 20 位激活码即可自动绑定本机并生效（短信 / 微信 / 邮箱购买通用，无需商城密码）。</p>
+      <label class="lbl" for="actCode">20 位授权激活码</label>
+      <input id="actCode" class="code-inp" maxlength="29" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX">
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary btn-full" id="btnOnline">⚡ 立即在线激活</button>
+      </div>
+      <details class="legacy">
+        <summary>旧版兼容：使用思锐云商城邮箱 + 密码激活</summary>
+        <label class="lbl" for="actEmail">思锐云商城邮箱</label>
+        <input id="actEmail" type="email" placeholder="name@company.com">
+        <label class="lbl" for="actPwd">商城密码</label>
+        <input id="actPwd" type="password" placeholder="输入思锐云商城登录密码（不落盘）">
+        <label class="lbl" for="actTotp">两步验证码（未开启可留空）</label>
+        <input id="actTotp" inputmode="numeric" maxlength="6" placeholder="6 位动态码（可选）">
+      </details>
+      <div id="msgOnline" class="msg" role="status"></div>
+    </div>
+
+    <div class="card">
+      <h3><span class="step-tag">方式二 · 内网适用</span> 离线 .lic 文件导入</h3>
+      <p class="muted">纯内网环境请复制本机机器码，在思锐云商城 License 详情页输入机器码直接下载 .lic 文件，然后拖入下方即可生效。</p>
+      <label class="lbl">本机机器码（Machine Code）</label>
+      <div class="mc-box">
+        <span class="mc-code" id="mcText">${escHtml(machineId)}</span>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button type="button" class="btn btn-soft btn-sm" id="btnCopyMc">复制机器码</button>
+          <a class="btn btn-outline btn-sm" href="${escHtml(hub)}/portal/licenses" target="_blank" rel="noopener">去下载 .lic ↗</a>
+        </div>
+      </div>
+      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="点击或拖拽上传 .lic 授权文件">
+        <strong>点击选择或拖拽 .lic 授权文件到此处</strong>
+        <span>支持 .lic / .txt 文本，系统将在浏览器本地读取后交由服务端 Ed25519 离线验签</span>
+        <div class="file-badge" id="fileBadge"></div>
+        <input type="file" id="licFile" accept=".lic,.txt,.json,text/plain" style="display:none">
+      </div>
+      <label class="lbl" for="licText">或直接粘贴 License Token 内容</label>
+      <textarea id="licText" rows="3" spellcheck="false" placeholder="TOKENTALLY-LIC1.eyJ..."></textarea>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" id="btnOffline">✓ 验证并立即导入</button>
+        ${removeBtn}
+      </div>
+      <div id="msgOffline" class="msg" role="status"></div>
+    </div>
+  </section>
+
+  <section class="trust">
+    <div class="trust-item"><b>Ed25519 离线数字验签</b>签发后纯内网隔离环境稳定运行，零外网回调依赖。</div>
+    <div class="trust-item"><b>更换服务器自助迁移</b>在思锐云商城一键解绑旧设备即可释放名额，30 天内支持自助换绑 3 次。</div>
+    <div class="trust-item"><b>到期平滑回退不锁数据</b>订阅到期享有 7 天宽限期，超期后仅回退开源社区版，历史账单数据完整保留。</div>
+  </section>
+</main>
+<script src="/upgrade.js" defer></script>
+</body></html>`;
+}
+
+export function upgradePageJs() {
+  return `(function(){
+  const root = document.getElementById('upgradeApp');
+  if (!root) return;
+  const cfg = {
+    activateUrl: root.dataset.activateUrl,
+    installUrl: root.dataset.installUrl,
+    installMethod: root.dataset.installMethod || 'PUT',
+    deleteUrl: root.dataset.deleteUrl,
+    loginUrl: root.dataset.loginUrl || '/login'
+  };
+  let csrfToken = '';
+  async function ensureCsrf() {
+    if (csrfToken) return csrfToken;
+    try {
+      const r = await fetch('/api/me');
+      if (r.ok) {
+        const d = await r.json().catch(function () { return {}; });
+        csrfToken = d.csrf || '';
+      }
+    } catch (_) {}
+    return csrfToken;
+  }
+  ensureCsrf();
+
+  function showMsg(el, type, text, withLogin) {
+    if (!el) return;
+    el.className = 'msg show ' + type;
+    el.textContent = text;
+    if (withLogin) {
+      const a = document.createElement('a');
+      a.href = cfg.loginUrl;
+      a.textContent = ' 前往管理员登录 →';
+      a.style.marginLeft = '6px';
+      a.style.fontWeight = '700';
+      a.style.color = 'inherit';
+      el.appendChild(a);
+    }
+  }
+  async function buildHeaders() {
+    const h = { 'Content-Type': 'application/json' };
+    const t = await ensureCsrf();
+    if (t) h['X-CSRF-Token'] = t;
+    return h;
+  }
+
+  const codeInp = document.getElementById('actCode');
+  if (codeInp) {
+    codeInp.addEventListener('input', function () {
+      const raw = codeInp.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+      codeInp.value = raw.replace(/(.{5})(?=.)/g, '$1-');
+    });
+  }
+  const btnCopy = document.getElementById('btnCopyMc');
+  const mcText = document.getElementById('mcText');
+  if (btnCopy && mcText) {
+    btnCopy.addEventListener('click', async function () {
+      const val = mcText.textContent.trim();
+      try { await navigator.clipboard.writeText(val); } catch (_) {
+        const ta = document.createElement('textarea'); ta.value = val; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+      }
+      const old = btnCopy.textContent; btnCopy.textContent = '已复制 ✓';
+      setTimeout(function () { btnCopy.textContent = old; }, 1600);
+    });
+  }
+  const dz = document.getElementById('dropzone'), fileInp = document.getElementById('licFile'), licText = document.getElementById('licText'), fileBadge = document.getElementById('fileBadge');
+  function loadLicFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      if (licText) licText.value = String(reader.result || '').trim();
+      if (fileBadge) { fileBadge.textContent = '✓ 已读取文件：' + file.name; fileBadge.style.display = 'block'; }
+    };
+    reader.readAsText(file);
+  }
+  if (dz && fileInp) {
+    dz.addEventListener('click', function () { fileInp.click(); });
+    dz.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInp.click(); } });
+    fileInp.addEventListener('change', function () { if (fileInp.files && fileInp.files[0]) loadLicFile(fileInp.files[0]); });
+    dz.addEventListener('dragover', function (e) { e.preventDefault(); dz.classList.add('drag'); });
+    dz.addEventListener('dragleave', function () { dz.classList.remove('drag'); });
+    dz.addEventListener('drop', function (e) { e.preventDefault(); dz.classList.remove('drag'); if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) loadLicFile(e.dataTransfer.files[0]); });
+  }
+  const btnOnline = document.getElementById('btnOnline'), msgOnline = document.getElementById('msgOnline');
+  if (btnOnline) {
+    btnOnline.addEventListener('click', async function () {
+      const code = (codeInp && codeInp.value || '').trim();
+      const email = (document.getElementById('actEmail')?.value || '').trim();
+      const password = document.getElementById('actPwd')?.value || '';
+      const totp = (document.getElementById('actTotp')?.value || '').trim();
+      if (!code) { showMsg(msgOnline, 'err', '请先输入 20 位激活码'); return; }
+      btnOnline.disabled = true; showMsg(msgOnline, 'info', '正在连接思锐云授权服务并校验 Ed25519 签名...');
+      try {
+        const r = await fetch(cfg.activateUrl, { method: 'POST', headers: await buildHeaders(), body: JSON.stringify({ activationCode: code, activation_code: code, email: email, password: password, totp: totp }) });
+        const d = await r.json().catch(function () { return {}; });
+        if (r.ok) { showMsg(msgOnline, 'ok', '✓ 商业授权激活成功！正在刷新授权状态...'); setTimeout(function () { location.reload(); }, 900); }
+        else { showMsg(msgOnline, 'err', d.error || ('激活失败（HTTP ' + r.status + '），请先以管理员身份登录本平台'), r.status === 401 || r.status === 403); }
+      } catch (e) { showMsg(msgOnline, 'err', '网络请求失败：' + (e && e.message || e)); }
+      finally { btnOnline.disabled = false; }
+    });
+  }
+  const btnOffline = document.getElementById('btnOffline'), msgOffline = document.getElementById('msgOffline');
+  if (btnOffline) {
+    btnOffline.addEventListener('click', async function () {
+      const raw = (licText && licText.value || '').trim();
+      if (!raw) { showMsg(msgOffline, 'err', '请先拖入 .lic 授权文件或粘贴 License 内容'); return; }
+      btnOffline.disabled = true; showMsg(msgOffline, 'info', '正在离线校验 Ed25519 签名并导入...');
+      try {
+        const r = await fetch(cfg.installUrl, { method: cfg.installMethod, headers: await buildHeaders(), body: JSON.stringify({ license: raw }) });
+        const d = await r.json().catch(function () { return {}; });
+        if (r.ok) { showMsg(msgOffline, 'ok', '✓ 离线授权验签通过并已生效！正在刷新...'); setTimeout(function () { location.reload(); }, 900); }
+        else { showMsg(msgOffline, 'err', d.error || ('导入失败（HTTP ' + r.status + '），请先以管理员身份登录本平台'), r.status === 401 || r.status === 403); }
+      } catch (e) { showMsg(msgOffline, 'err', '网络请求失败：' + (e && e.message || e)); }
+      finally { btnOffline.disabled = false; }
+    });
+  }
+  const btnRemove = document.getElementById('btnRemove');
+  if (btnRemove) {
+    btnRemove.addEventListener('click', async function () {
+      if (!confirm('确认移除本机商业授权？移除后将平滑回退至开源社区版，历史账单数据完整保留。')) return;
+      btnRemove.disabled = true;
+      try {
+        const r = await fetch(cfg.deleteUrl, { method: 'DELETE', headers: await buildHeaders() });
+        const d = await r.json().catch(function () { return {}; });
+        if (r.ok) { showMsg(msgOffline, 'ok', '已移除授权，正在刷新...'); setTimeout(function () { location.reload(); }, 800); }
+        else { showMsg(msgOffline, 'err', d.error || ('移除失败（HTTP ' + r.status + '）'), r.status === 401 || r.status === 403); }
+      } finally { btnRemove.disabled = false; }
+    });
+  }
+})();
+`;
 }
