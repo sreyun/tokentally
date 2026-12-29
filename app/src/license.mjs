@@ -400,15 +400,15 @@ details.legacy summary{cursor:pointer;font-size:12px;color:var(--muted);user-sel
       <a class="btn btn-primary btn-full" href="${escHtml(hub)}/portal/checkout?product=tokentally&amp;plan=pro-sub-year&amp;currency=CNY" target="_blank" rel="noopener">⚡ 免登录直接支付</a>
     </div>
     <div class="plan">
-      <div class="plan-name">专业版 · 企业年付</div>
-      <div class="plan-sub">面向中大型研发与 FinOps 团队，含专属服务支持</div>
-      <div class="price">¥3,800<small>/ 年</small></div>
+      <div class="plan-name">Pro 专业版 · 永久买断</div>
+      <div class="plan-sub">按 3 年订阅费一次性买断，含 12 个月升级维护（企业定制版按需报价）</div>
+      <div class="price">¥1,197<small>/ 买断</small></div>
       <ul class="feat">
-        <li>包含 TokenTally Pro 全部商业版能力</li>
-        <li>多云多账号账单治理方案与企业级 SLA 支持</li>
-        <li>支持私有化离线部署与商业合规授权证书</li>
+        <li>最高 500 个成本中心 / 2,000 条预算规则，解锁批量授权与分享报表</li>
+        <li>永久有效 Ed25519 商业授权，自动开放 App 使用能力</li>
+        <li>支持纯内网离线 .lic 验签，断网长期稳定运行</li>
       </ul>
-      <a class="btn btn-soft btn-full" href="${escHtml(hub)}/portal/checkout?product=tokentally&amp;plan=pro-year&amp;currency=CNY" target="_blank" rel="noopener">⚡ 免登录直接支付</a>
+      <a class="btn btn-soft btn-full" href="${escHtml(hub)}/portal/checkout?product=tokentally&amp;plan=pro-perpetual&amp;currency=CNY" target="_blank" rel="noopener">⚡ 免登录直接支付</a>
     </div>
   </section>
 
