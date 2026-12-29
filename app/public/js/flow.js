@@ -138,7 +138,7 @@ export function renderFlowTopology(el, lines, { mode = 'tokens', valueStats = nu
   ];
 
   // SVG 布局参数
-  const W = 1160, H = 356, topY = 44, botY = 18, padX = 16, nodeW = 14, gap = 12;
+  const W = 1160, H = 376, topY = 44, botY = 26, padX = 16, nodeW = 14, gap = 12;
   const usableH = H - topY - botY;
   const xs = [padX, 330, 675, W - padX - 188]; // 每列节点条 X 坐标（最后一列右侧留标签空间）
   const nodeMap = new Map();
@@ -230,7 +230,7 @@ export function renderFlowTopology(el, lines, { mode = 'tokens', valueStats = nu
 
   const nodeSvg = cols.flat().map(n => {
     const clickable = !!n.action;
-    const lbl = n.label.length > 18 ? n.label.slice(0, 17) + '…' : n.label;
+    const lbl = n.label.length > 24 ? n.label.slice(0, 23) + '…' : n.label;
     const tx = n.x + nodeW + 9;
     const midY = n.y + n.h / 2;
     const tip = `${n.label}\n${isTok ? '总流量' : '总费用'}：${fmtFull(n.val)}（占 ${pct(n.val, total)}）${clickable ? '\n点击下钻查看详情' : ''}`;

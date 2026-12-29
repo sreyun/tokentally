@@ -28,7 +28,7 @@ import {
   upgradePageHtml, upgradePageJs, licenseUpgradeHint, PRO_LIMITS, PRODUCT_CODE, DEFAULT_HUB_URL,
 } from './license.mjs';
 
-const VERSION = '1.14.0';
+const VERSION = '1.14.1';
 
 /* ===================================================================
  * 系统日志：所有运行日志同时输出到控制台并写入数据库（system_log，保留 SYSTEM_LOG_DAYS 天），
@@ -96,9 +96,18 @@ for (const e of pendingLogs.splice(0)) { try { store.addSystemLog(e); } catch { 
 }
 store.failStaleRuns();
 
-const SECRET_NAMES = { aliyun: ['aliyun.accessKeyId', 'aliyun.accessKeySecret'], tencent: ['tencent.secretId', 'tencent.secretKey'] };
+const SECRET_NAMES = {
+  aliyun: ['aliyun.accessKeyId', 'aliyun.accessKeySecret'],
+  tencent: ['tencent.secretId', 'tencent.secretKey'],
+  deepseek: ['deepseek.apiKey'],
+  openrouter: ['openrouter.apiKey'],
+  anthropic: ['anthropic.apiKey'],
+  openai_compat: ['openai_compat.apiKey'],
+};
 function secretState(p = 'aliyun') {
-  try { return store.getSecret(SECRET_NAMES[p][0]) && store.getSecret(SECRET_NAMES[p][1]) ? 'ok' : 'none'; }
+  const keys = SECRET_NAMES[p];
+  if (!keys) return 'none';
+  try { return keys.every(k => !!store.getSecret(k)) ? 'ok' : 'none'; }
   catch { return 'undecryptable'; }
 }
 const anyConfigured = () => PROVIDER_LIST.some(p => secretState(p) === 'ok');

@@ -626,26 +626,35 @@ function resolveConflicts(changed) {
 }
 
 /* ---------------- 提示 ---------------- */
+const noticeHidden = id => { try { return sessionStorage.getItem('bc.noticeHide.' + id) === '1'; } catch { return false; } };
+const hideNotice = id => { try { sessionStorage.setItem('bc.noticeHide.' + id, '1'); } catch { /* ignore */ } };
 function renderNotices(r, extra) {
   const list = extra.slice();
   if (SHARE) list.push({ level: 'info', title: `只读分享 · ${SHARE.title}`, why: `统计周期 ${SHARE.periodLabel} · 范围：${SHARE.scopeLabel} · 有效期至 ${fmtTime(SHARE.expiresAt)}。无需登录即可查看，请勿转发给无关人员。` });
   const s = state.status;
   // 首页显示初始设置清单时，“尚未配置访问密钥 / 暂无账单”由清单中的步骤说明，不再重复提示
   const setupShown = route.name === 'overview' && !SHARE && Setup.setupVisible();
-  const demoHidden = (() => { try { return sessionStorage.getItem('bc.demoHide') === '1'; } catch { return false; } })();
-  if (s?.demo && !demoHidden) list.push({ dismiss: 'demo', level: 'info', title: '演示模式 · 当前为随机生成的演示数据', why: isAdmin() ? '在“系统管理 → 阿里云接入 / 腾讯云接入”中配置真实访问密钥后，演示数据会被自动清除并开始同步真实账单。' : '演示数据仅用于体验功能，金额与 Key 均为虚构。', go: isAdmin() ? '#/admin/aliyun' : null });
-  else if (s && !s.anyConfigured && !s.demo && !setupShown) list.push({ level: 'warn', title: '尚未配置云厂商访问密钥', why: isAdmin() ? '请在“系统管理”中配置阿里云 RAM AccessKey（百炼只读 + 费用中心只读）或腾讯云 CAM API 密钥（TokenHub 只读 + 计费只读），保存后系统会自动同步数据。' : '请联系管理员完成配置。', go: isAdmin() ? '#/admin/aliyun' : null });
+  if (s?.demo && !noticeHidden('demo')) list.push({ dismiss: 'demo', level: 'info', title: '演示模式 · 当前为随机生成的演示数据', why: isAdmin() ? '在“系统管理 → 阿里云接入 / 腾讯云接入 / 模型供应商与代理”中配置真实访问密钥后，演示数据会被自动清除并开始同步真实账单。' : '演示数据仅用于体验功能，金额与 Key 均为虚构。', go: isAdmin() ? '#/admin/aliyun' : null });
+  else if (s && !s.anyConfigured && !s.demo && !setupShown && !noticeHidden('noconfig')) list.push({ dismiss: 'noconfig', level: 'warn', title: '尚未配置云厂商访问密钥', why: isAdmin() ? '请在“系统管理”中配置阿里云、腾讯云或 DeepSeek / OpenRouter / Anthropic 等访问密钥，保存后系统会自动同步数据。' : '请联系管理员完成配置。', go: isAdmin() ? '#/admin/aliyun' : null });
   // 客户端 IP 识别为代理的内网地址（经反向代理访问但 IP 来源 / 代理层数设置不对）
-  const ipHidden = (() => { try { return sessionStorage.getItem('bc.ipHintHide') === '1'; } catch { return false; } })();
-  if (isAdmin() && s?.ipHint && !ipHidden) list.push({ dismiss: 'iphint', level: 'warn', title: `登录记录中的客户端 IP 将显示为代理地址（${s.ipHint.resolved}）`, why: s.ipHint.suggest + '。请在“系统管理 → 安全与审计 → 客户端 IP 识别”中设置。', go: '#/admin/security' });
-  for (const p of Object.keys(PROVIDERS)) if (s?.providers?.[p]?.secretState === 'undecryptable') list.push({ level: 'warn', title: `已保存的${PROVIDERS[p]}访问密钥无法解密`, why: '主密钥（APP_MASTER_KEY）已变化，请重新填写访问密钥。', go: isAdmin() ? `#/admin/${p}` : null });
+  if (isAdmin() && s?.ipHint && !noticeHidden('iphint')) list.push({ dismiss: 'iphint', level: 'warn', title: `登录记录中的客户端 IP 将显示为代理地址（${s.ipHint.resolved}）`, why: s.ipHint.suggest + '。请在“系统管理 → 安全与审计 → 客户端 IP 识别”中设置。', go: '#/admin/security' });
+  for (const p of Object.keys(PROVIDERS)) {
+    const dk = `undecrypt-${p}`;
+    if (s?.providers?.[p]?.secretState === 'undecryptable' && !noticeHidden(dk)) {
+      const tab = p === 'aliyun' || p === 'tencent' ? p : 'providers';
+      list.push({ dismiss: dk, level: 'warn', title: `已保存的${PROVIDERS[p]}访问密钥无法解密`, why: '主密钥（APP_MASTER_KEY）已变化，请重新填写访问密钥。', go: isAdmin() ? `#/admin/${tab}` : null });
+    }
+  }
   const d = state.data;
-  if (d && !r.noData && route.name !== 'governance' && route.name !== 'key' && !state.lines.length && s?.anyConfigured && !(setupShown && Setup.noBillData())) {
-    list.push({ level: 'info', title: '所选周期暂无账单数据', why: d.period.mode === 'month' && !d.period.syncedAt ? '该账期尚未同步。管理员可在“系统管理 → 数据同步”中同步指定账期，或调大回溯月数。' : '该周期内没有大模型费用，或账单仍在同步中。' });
+  if (d && !r.noData && route.name !== 'governance' && route.name !== 'key' && !state.lines.length && s?.anyConfigured && !(setupShown && Setup.noBillData()) && !noticeHidden('nobills')) {
+    list.push({ dismiss: 'nobills', level: 'info', title: '所选周期暂无账单数据', why: d.period.mode === 'month' && !d.period.syncedAt ? '该账期尚未同步。管理员可在“系统管理 → 数据同步”中同步指定账期，或调大回溯月数。' : '该周期内没有大模型费用，或账单仍在同步中。' });
   } else if (d && r.filters && state.lines.length && activeFilterCount() && !filterLines().length) {
     list.push({ level: 'info', title: '当前筛选条件下没有数据', why: '可移除部分筛选条件，或切换统计周期。', unf: true });
   }
-  $('#notices').innerHTML = list.map(n => `<div class="notice ${n.level}">${icon(n.level === 'info' ? 'info' : 'warn')}<div><b>${esc(n.title)}</b>${n.why ? `<span class="why">${esc(n.why)}</span>` : ''}${n.go ? `<button class="link" data-go="${n.go}">前往配置 →</button>` : ''}${n.unf ? '<button class="link" data-unf="*">清除全部筛选 →</button>' : ''}</div>${n.dismiss ? `<button class="btn ghost icon sm notice-x" data-act="dismiss-${n.dismiss}" aria-label="本次不再提示" title="本次不再提示">${icon('x')}</button>` : ''}</div>`).join('');
+  $('#notices').innerHTML = list.map((n, i) => {
+    const dk = n.dismiss || (!SHARE && !n.unf ? `tmp-${i}` : '');
+    return `<div class="notice ${n.level}">${icon(n.level === 'info' ? 'info' : 'warn')}<div><b>${esc(n.title)}</b>${n.why ? `<span class="why">${esc(n.why)}</span>` : ''}${n.go ? `<button class="link" data-go="${n.go}">前往配置 →</button>` : ''}${n.unf ? '<button class="link" data-unf="*">清除全部筛选 →</button>' : ''}</div>${dk ? `<button class="btn ghost icon sm notice-x" data-act="dismiss-${esc(dk)}" aria-label="关闭提醒" title="关闭提醒">${icon('x')}</button>` : ''}</div>`;
+  }).join('');
 }
 
 /* ---------------- 同步状态 / 用户菜单 ---------------- */
@@ -755,8 +764,12 @@ document.addEventListener('click', async e => {
   if (e.target.closest('#btnMore')) { ui.moreFilters = !ui.moreFilters; render(); return; }
   const act = e.target.closest('[data-act]');
   if (act?.dataset.act === 'pwd') { closePop(); openPwd(false); }
-  if (act?.dataset.act === 'dismiss-iphint') { try { sessionStorage.setItem('bc.ipHintHide', '1'); } catch { /* ignore */ } render([], { layoutOnly: true }); return; }
-  if (act?.dataset.act === 'dismiss-demo') { try { sessionStorage.setItem('bc.demoHide', '1'); } catch { /* ignore */ } render([], { layoutOnly: true }); return; }
+  if (act?.dataset.act?.startsWith('dismiss-')) {
+    const id = act.dataset.act.slice(8);
+    if (id.startsWith('tmp-')) act.closest('.notice')?.remove();
+    else { hideNotice(id); render([], { layoutOnly: true }); }
+    return;
+  }
   if (act?.dataset.act === 'setup-hide') { Setup.hideSetup(true); toast('已隐藏初始设置清单，可在右上角用户菜单中重新打开', '', 3600); render(); return; }
   if (act?.dataset.act === 'setup-show') { closePop(); Setup.hideSetup(false); app.go('#/overview'); return; }
   if (act?.dataset.act === 'setup-tags') { Keys.editTags([...state.apiKeys.values()].filter(k => k.apiKeyId !== NONE_KEY && k.source !== 'deleted').map(k => k.apiKeyId)); return; }
