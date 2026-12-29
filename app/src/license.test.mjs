@@ -101,5 +101,10 @@ test('upgrade page complies with strict script-src self CSP', () => {
   assert.ok(!/<script(?![^>]*src=)/i.test(html), 'must not embed inline script');
   assert.ok(!/\sonclick=/i.test(html), 'must not use inline onclick');
   assert.match(html, /\/upgrade\.js/);
+  assert.match(html, /¥1,995/);
   assert.match(upgradePageJs(), /X-CSRF-Token/);
+
+  const actHtml = upgradePageHtml({ status: { edition: 'pro', state: 'valid', perpetual: true, customer: 'Acme', serial: 'TT-1', limits: PRO_LIMITS }, buyUrl: 'https://store.sreyun.com/portal/products/tokentally', machineId: 'MC-TEST123456' });
+  assert.match(actHtml, /已激活 · Pro 专业版/);
+  assert.doesNotMatch(actHtml, /¥1,995|¥399|store\.sreyun\.com/);
 });
