@@ -30,6 +30,17 @@ export const PRO_LIMITS = Object.freeze({
   allowShareLinks: true,
 });
 
+function limitsFor(edition, claims) {
+  if (edition === 'community') return COMMUNITY_LIMITS;
+  const cc = Number(claims?.limits?.max_cost_centers);
+  const kb = Number(claims?.limits?.max_key_budgets);
+  return Object.freeze({
+    ...PRO_LIMITS,
+    maxCostCenters: Number.isFinite(cc) && cc > 0 ? cc : PRO_LIMITS.maxCostCenters,
+    maxKeyBudgets: Number.isFinite(kb) && kb > 0 ? kb : PRO_LIMITS.maxKeyBudgets,
+  });
+}
+
 function parsePublicKeys(rawList) {
   const keys = [];
   for (const item of rawList) {
@@ -161,7 +172,7 @@ export function verifyLicenseToken(token, { keys = trustedPublicKeys(), now = ne
         edition,
         state: 'grace',
         reason: `License 已到期，当前处于 ${graceDays} 天宽限期，请及时在思锐云商店续费`,
-        limits: edition === 'community' ? COMMUNITY_LIMITS : PRO_LIMITS,
+        limits: limitsFor(edition, claims),
         claims,
         expiresAt: expiresAt.toISOString(),
         rightsUntil: graceUntil.toISOString(),
@@ -174,7 +185,7 @@ export function verifyLicenseToken(token, { keys = trustedPublicKeys(), now = ne
     edition,
     state: 'valid',
     reason: '',
-    limits: edition === 'community' ? COMMUNITY_LIMITS : PRO_LIMITS,
+    limits: limitsFor(edition, claims),
     claims,
     expiresAt: expiresAt ? expiresAt.toISOString() : null,
     perpetual,

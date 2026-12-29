@@ -3,7 +3,7 @@ import { $, esc, state, ui, app, http, toast, money, fmtTime, ago, p2, addMonths
 import { table } from '../table.js';
 import { actLabel, actBad, auditHtml, auditText, ipHtml, ipText, API, apiParams, OP_CAT, OP_ACT, opPairs, uaText } from '../labels.js';
 
-export const ADMIN_TABS = { aliyun: '阿里云接入', tencent: '腾讯云接入', sync: '数据同步', budgets: '预算管理', alerts: '告警通知', users: '用户管理', system: '品牌与备份', security: '安全与审计', oplog: '操作日志', logs: '系统日志', calls: '接口日志' };
+export const ADMIN_TABS = { aliyun: '阿里云接入', tencent: '腾讯云接入', sync: '数据同步', budgets: '预算管理', alerts: '告警通知', users: '用户管理', system: '品牌与备份', security: '安全与审计', oplog: '操作日志', logs: '系统日志', calls: '接口日志', license: '软件授权' };
 const POLICY = {
   Version: '1',
   Statement: [
@@ -23,7 +23,7 @@ export async function render(v, tab) {
   if (!Object.hasOwn(ADMIN_TABS, tab)) tab = 'aliyun';
   v.innerHTML = `<div class="row" style="margin-bottom:14px"><div class="seg scroll" role="tablist" aria-label="系统管理">${Object.entries(ADMIN_TABS).map(([k, l]) => `<button type="button" role="tab" data-go="#/admin/${k}" aria-pressed="${tab === k}" aria-selected="${tab === k}">${l}</button>`).join('')}</div></div><div id="adm"><div class="nodata">加载中…</div></div>`;
   const el = $('#adm', v);
-  try { await ({ aliyun, tencent, sync, budgets, alerts, users, system, security, oplog, logs, calls })[tab](el); }
+  try { await ({ aliyun, tencent, sync, budgets, alerts, users, system, security, oplog, logs, calls, license })[tab](el); }
   catch (e) { el.innerHTML = `<div class="notice err">${icon('warn')}<div><b>加载失败</b><span class="why">${esc(e.message)}</span></div></div>`; }
 }
 
@@ -1428,4 +1428,22 @@ async function calls(el) {
       { key: 'requestId', label: 'RequestId', cls: 'mono' },
     ],
   }).setRows(list);
+}
+
+/* ---------------- 软件授权 ---------------- */
+async function license(el) {
+  const st = await http('GET', '/api/license').catch(() => state.status?.license || {});
+  const ed = st.edition || 'community';
+  const lim = st.limits || {};
+  el.innerHTML = `<section class="panel"><div class="panel-h"><h3>软件授权状态</h3><span class="sub">Ed25519 正版验签 · 支持在线 20 位激活码与内网离线 .lic 导入</span></div>
+    <div class="stat-strip">
+      <div><span>当前版本</span><b>${esc(ed === 'community' ? '开源社区版' : ed.toUpperCase())}</b></div>
+      <div><span>成本中心上限</span><b>${esc(lim.maxCostCenters ?? 10)} 个</b></div>
+      <div><span>API Key 预算上限</span><b>${esc(lim.maxKeyBudgets ?? 10)} 条</b></div>
+      <div><span>批量授权 / 分享报表</span><b>${lim.allowBatchModelAuth ? '已开通' : '社区版未开通'}</b></div>
+    </div>
+    <div class="row" style="margin-top:14px;gap:10px;align-items:center">
+      <a class="btn primary" href="/upgrade">打开授权激活与订阅管理 ↗</a>
+      <span class="hint">到期平滑回退社区版，历史账单与成本数据完整保留。</span>
+    </div></section>`;
 }

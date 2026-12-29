@@ -381,15 +381,12 @@ function renderNav() {
   try { govCount = state.data ? Gov.computeFindings().filter(f => f.severity !== 'low').length : 0; } catch { /* ignore */ }
   const badge = { keys: state.apiKeys.size || '', governance: govCount || '' };
   const active = ROUTES[route.name].nav || route.name;
-  const lic = state.status?.license || {};
-  const licBadge = lic.edition && lic.edition !== 'community' ? String(lic.edition).toUpperCase() : '升级';
-  const upgradeItem = SHARE ? '' : `<a class="nav-item" href="/upgrade" title="商业授权中心 · 在线激活与离线 .lic 导入"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 2.5 4.5 5.5v6c0 5 3.3 8.5 7.5 10 4.2-1.5 7.5-5 7.5-10v-6z"/><path d="M9 12l2 2 4-4"/></svg><span>授权中心</span><em class="badge">${esc(licBadge)}</em></a>`;
   $('#nav').innerHTML = (SHARE ? SHARE_NAV : NAV).map(n => {
     if (typeof n === 'object') return n.admin && !isAdmin() ? '' : `<div class="nav-sec">${n.sec}</div>`;
     const r = ROUTES[n];
     if (r.admin && !isAdmin()) return '';
     return `<button class="nav-item" data-go="#/${n}" ${active === n ? 'aria-current="page"' : ''} title="${esc(r.label)}">${icon(r.icon)}<span>${r.label}</span>${badge[n] ? `<em class="badge">${badge[n]}</em>` : ''}</button>`;
-  }).join('') + upgradeItem;
+  }).join('');
 }
 function renderTitle(r) {
   let title = r.label;
