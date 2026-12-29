@@ -10,6 +10,7 @@ import {
   TencentClient, normalizeTencentKey, tencentBillRows, rollupMonth, allocate, parseSeries, priceTable, estimateRows,
   tcWorkspaceId, tcWorkspaceName, TC_PRODUCT_RE,
 } from './tencent.mjs';
+import { DeepSeekClient, OpenRouterClient, AnthropicClient, OpenAICompatClient, maskSecretKey, makeBillRow, openrouterActivityRows, anthropicReportsToRows } from './providers.mjs';
 import { PromClient, fetchCalls, buildUsageRows, MAPPING_FIELDS } from './prom.mjs';
 
 const BAILIAN_RE = /百炼|bailian|model\s*studio|dashscope|灵积/i;
@@ -17,8 +18,8 @@ const BAILIAN_RE = /百炼|bailian|model\s*studio|dashscope|灵积/i;
 const TC_TZ = 'Asia/Shanghai';
 /** TokenHub 用量统计的保留天数：更早的日期接口不再返回数据，只能使用本地已保存的用量 */
 export const TC_USAGE_RETENTION_DAYS = 60;
-export const PROVIDER_LIST = ['aliyun', 'tencent'];
-export const PROVIDER_NAMES = { aliyun: '阿里云', tencent: '腾讯云' };
+export const PROVIDER_LIST = ['aliyun', 'tencent', 'deepseek', 'openrouter', 'anthropic', 'openai_compat'];
+export const PROVIDER_NAMES = { aliyun: '阿里云', tencent: '腾讯云', deepseek: 'DeepSeek', openrouter: 'OpenRouter', anthropic: 'Anthropic', openai_compat: '通用代理网关' };
 
 export function todayIn(tz) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -71,6 +72,10 @@ export function mergeOpts(prev, next) {
 const SECRET_KEYS = {
   aliyun: ['aliyun.accessKeyId', 'aliyun.accessKeySecret'],
   tencent: ['tencent.secretId', 'tencent.secretKey'],
+  deepseek: ['deepseek.apiKey'],
+  openrouter: ['openrouter.apiKey'],
+  anthropic: ['anthropic.apiKey'],
+  openai_compat: ['openai_compat.apiKey'],
 };
 const PERM_RE = /Unauthorized|OperationDenied|AuthFailure\.Unauthorized|NotAuthorized|Forbidden|NoPermission/i;
 
@@ -88,14 +93,20 @@ export class SyncService {
   /** 'ok' | 'none' | 'undecryptable' */
   secretState(provider) {
     try {
-      const [a, b] = SECRET_KEYS[provider];
-      return this.store.getSecret(a) && this.store.getSecret(b) ? 'ok' : 'none';
+      const keys = SECRET_KEYS[provider];
+      if (!keys) return 'none';
+      return keys.every(k => !!this.store.getSecret(k)) ? 'ok' : 'none';
     } catch { return 'undecryptable'; }
   }
   credentials(provider) {
     try {
-      const [a, b] = SECRET_KEYS[provider];
-      const id = this.store.getSecret(a), secret = this.store.getSecret(b);
+      const keys = SECRET_KEYS[provider];
+      if (!keys) return null;
+      if (keys.length === 1) {
+        const apiKey = this.store.getSecret(keys[0]);
+        return apiKey ? { apiKey } : null;
+      }
+      const id = this.store.getSecret(keys[0]), secret = this.store.getSecret(keys[1]);
       return id && secret ? { id, secret } : null;
     } catch { return null; }
   }
@@ -107,6 +118,27 @@ export class SyncService {
       if (!c) throw new Error('尚未配置腾讯云 API 密钥（或主密钥变化导致无法解密），请在“系统管理 → 腾讯云接入”中配置');
       const t = this.store.tencentSettings();
       return new TencentClient({ secretId: c.id, secretKey: c.secret, region: t.region, site: t.site, endpoint: this.tencentEndpoint });
+    }
+    if (provider === 'deepseek') {
+      if (!c) throw new Error('尚未配置 DeepSeek API Key，请在“系统管理 → 模型供应商与代理”中配置');
+      const d = this.store.deepseekSettings();
+      return new DeepSeekClient({ apiKey: c.apiKey, baseUrl: d.baseUrl, usdRate: d.usdRate });
+    }
+    if (provider === 'openrouter') {
+      if (!c) throw new Error('尚未配置 OpenRouter API Key，请在“系统管理 → 模型供应商与代理”中配置');
+      const o = this.store.openrouterSettings();
+      return new OpenRouterClient({ apiKey: c.apiKey, baseUrl: o.baseUrl, usdRate: o.usdRate });
+    }
+    if (provider === 'anthropic') {
+      if (!c) throw new Error('尚未配置 Anthropic API Key，请在“系统管理 → 模型供应商与代理”中配置');
+      const an = this.store.anthropicSettings();
+      return new AnthropicClient({ apiKey: c.apiKey, baseUrl: an.baseUrl, version: an.version, usdRate: an.usdRate });
+    }
+    if (provider === 'openai_compat') {
+      if (!c) throw new Error('尚未配置通用代理网关 API Key，请在“系统管理 → 模型供应商与代理”中配置');
+      const g = this.store.openaiCompatSettings();
+      if (!g.baseUrl) throw new Error('尚未配置通用代理网关 Base URL');
+      return new OpenAICompatClient({ apiKey: c.apiKey, baseUrl: g.baseUrl, name: g.name, protocol: g.protocol, currency: g.currency, usdRate: g.usdRate });
     }
     if (!c) throw new Error('尚未配置阿里云 AccessKey（或主密钥变化导致无法解密），请在“系统管理 → 阿里云接入”中配置');
     const a = this.store.aliyunSettings();
@@ -172,7 +204,15 @@ export class SyncService {
         client = this.client(provider);
         const detail = provider === 'tencent'
           ? (kind === 'meta' ? await this.syncTencentMeta(client) : await this.syncTencentBills(client, opts))
-          : (kind === 'meta' ? await this.syncMeta(client) : await this.syncBills(client, opts));
+          : provider === 'deepseek'
+            ? (kind === 'meta' ? await this.syncDeepSeekMeta(client) : await this.syncDeepSeekBills(client))
+            : provider === 'openrouter'
+              ? (kind === 'meta' ? await this.syncOpenRouterMeta(client) : await this.syncOpenRouterBills(client))
+              : provider === 'anthropic'
+                ? (kind === 'meta' ? await this.syncAnthropicMeta(client) : await this.syncAnthropicBills(client))
+                : provider === 'openai_compat'
+                  ? (kind === 'meta' ? await this.syncOpenAICompatMeta(client) : await this.syncOpenAICompatBills(client))
+                  : (kind === 'meta' ? await this.syncMeta(client) : await this.syncBills(client, opts));
         const status = detail.warnings?.length ? 'partial' : 'success';
         this.store.finishRun(runId, status, detail, detail.warnings?.length ? detail.warnings.slice(0, 5).join('；') : null, client.calls);
         this.log(`同步[${PROVIDER_NAMES[provider]}·${kind}] ${status} ${Date.now() - t0}ms ${client.calls} 次调用`);
@@ -607,6 +647,297 @@ export class SyncService {
   keyWs(id) {
     if (!this._wsCache || Date.now() - this._wsCache.t > 5000) this._wsCache = { t: Date.now(), m: new Map(this.store.listApiKeys().map(k => [k.api_key_id, k.workspace_id])) };
     return this._wsCache.m.get(id) || '';
+  }
+
+  /* ===================== DeepSeek ===================== */
+  async syncDeepSeekMeta(c) {
+    const P = (t, d, n) => this.setProgress('deepseek', 'meta', t, d, n);
+    P('读取 DeepSeek 余额与模型…');
+    const bal = await c.getBalance();
+    const models = await c.listModels().catch(() => []);
+    const modelIds = models.map(m => String(m.id || '')).filter(Boolean);
+    const ws = [{ workspaceId: 'ds:default', workspaceName: 'DeepSeek 官方', region: 'global', serviceSite: new URL(c.baseUrl).host }];
+    const keys = [{
+      apiKeyId: 'ds:default', apiKeyValue: maskSecretKey(c.apiKey), description: 'DeepSeek API Key',
+      workspaceId: 'ds:default', workspaceName: 'DeepSeek 官方', disabled: bal.is_available === false,
+      auth: { type: 'All', modelAccessScope: { allowAllModels: true, accessibleModels: modelIds }, accessIps: [] },
+    }];
+    const changes = this.store.applyMeta('deepseek', ws, keys, { markMissing: true });
+    this.store.setSetting('deepseek.balance', { ts: Date.now(), isAvailable: bal.is_available !== false, infos: bal.balance_infos || [] });
+    return { workspaces: 1, keys: 1, models: modelIds.length, changes };
+  }
+
+  async syncDeepSeekBills(c) {
+    const P = (t, d, n) => this.setProgress('deepseek', 'bills', t, d, n);
+    P('同步 DeepSeek 余额与消费差值…');
+    const today = todayIn(this.tz);
+    const cycle = today.slice(0, 7);
+    const bal = await c.getBalance();
+    const infos = Array.isArray(bal.balance_infos) ? bal.balance_infos : [];
+    const totalCny = infos.reduce((s, x) => s + (Number(x.total_balance) || 0) * (String(x.currency).toUpperCase() === 'USD' ? c.usdRate : 1), 0);
+    const prevSnap = this.store.getSetting('deepseek.lastSnap', null);
+    const dailyMap = { ...(this.store.getSetting('deepseek.dailySpend', {}) || {}) };
+    if (prevSnap && typeof prevSnap.totalCny === 'number' && prevSnap.totalCny > totalCny + 0.0001) {
+      const delta = +(prevSnap.totalCny - totalCny).toFixed(6);
+      dailyMap[today] = +((Number(dailyMap[today]) || 0) + delta).toFixed(6);
+    }
+    this.store.setSetting('deepseek.lastSnap', { day: today, totalCny: +totalCny.toFixed(6), ts: Date.now() });
+    this.store.setSetting('deepseek.dailySpend', dailyMap);
+    this.store.setSetting('deepseek.balance', { ts: Date.now(), isAvailable: bal.is_available !== false, infos });
+
+    const days = daysInCycle(cycle, today);
+    const dayRows = new Map();
+    for (const d of days) {
+      const spend = Number(dailyMap[d]) || 0;
+      if (spend > 0) dayRows.set(d, [makeBillRow({ day: d, provider: 'deepseek', apiKeyId: 'ds:default', workspaceId: 'ds:default', model: 'deepseek-api', io: '', tokens: null, cost: spend, productDetail: 'DeepSeek 官方' })]);
+    }
+    const monthRows = rollupMonth([...dayRows.values()].flat());
+    this.store.replaceBillCycle('deepseek', cycle, 'deepseek', dayRows, days, monthRows, false);
+    this.store.markCycle('deepseek', cycle, ['deepseek'], false);
+    return { cycles: [{ cycle, balanceCny: +totalCny.toFixed(2), lines: monthRows.length }], warnings: [] };
+  }
+
+  /* ===================== OpenRouter ===================== */
+  async syncOpenRouterMeta(c) {
+    const P = (t, d, n) => this.setProgress('openrouter', 'meta', t, d, n);
+    P('读取 OpenRouter 密钥与额度…');
+    const ws = [{ workspaceId: 'or:default', workspaceName: 'OpenRouter', region: 'global', serviceSite: new URL(c.baseUrl).host }];
+    let keyList = [];
+    let provisioning = false;
+    try {
+      const list = await c.listKeys();
+      provisioning = true;
+      keyList = list.map(k => ({
+        apiKeyId: 'or:' + String(k.hash || k.name || '').slice(0, 24),
+        apiKeyValue: k.label || maskSecretKey(c.apiKey),
+        description: k.name || k.label || 'OpenRouter Key',
+        workspaceId: 'or:default', workspaceName: 'OpenRouter',
+        disabled: !!k.disabled,
+        auth: { type: 'All', modelAccessScope: { allowAllModels: true, accessibleModels: [] }, accessIps: [] },
+        gmtCreate: k.created_at ? Date.parse(k.created_at) || null : null,
+      })).filter(k => k.apiKeyId !== 'or:');
+    } catch {
+      const cur = await c.getCurrentKey().catch(() => ({}));
+      keyList = [{
+        apiKeyId: 'or:account', apiKeyValue: cur.label || maskSecretKey(c.apiKey),
+        description: cur.label || 'OpenRouter API Key',
+        workspaceId: 'or:default', workspaceName: 'OpenRouter', disabled: false,
+        auth: { type: 'All', modelAccessScope: { allowAllModels: true, accessibleModels: [] }, accessIps: [] },
+      }];
+    }
+    const credits = await c.getCredits().catch(() => null);
+    if (credits) this.store.setSetting('openrouter.credits', { ts: Date.now(), ...credits });
+    const changes = this.store.applyMeta('openrouter', ws, keyList, { markMissing: true });
+    return { workspaces: 1, keys: keyList.length, provisioning, changes };
+  }
+
+  async syncOpenRouterBills(c) {
+    const P = (t, d, n) => this.setProgress('openrouter', 'bills', t, d, n);
+    P('同步 OpenRouter 用量与费用明细…');
+    const today = todayIn(this.tz);
+    const cycle = today.slice(0, 7);
+    const warnings = [];
+    let actRows = null;
+    try {
+      const activity = await c.getActivity();
+      actRows = openrouterActivityRows(activity, { usdRate: c.usdRate });
+    } catch {
+      // 非 Provisioning Key 时回退到 /key 的 usage_daily / usage_monthly
+      const cur = await c.getCurrentKey().catch(() => null);
+      const credits = await c.getCredits().catch(() => null);
+      if (credits) this.store.setSetting('openrouter.credits', { ts: Date.now(), ...credits });
+      const dailyUsd = Number(cur?.usage_daily) || 0;
+      const bills = dailyUsd > 0 ? [makeBillRow({ day: today, provider: 'openrouter', apiKeyId: 'or:account', workspaceId: 'or:default', model: 'openrouter-models', io: '', tokens: null, cost: dailyUsd * c.usdRate, productDetail: 'OpenRouter' })] : [];
+      actRows = { bills, usage: [] };
+      warnings.push('当前为普通 OpenRouter Key，仅同步当日汇总费用；改用 Provisioning Key 可同步按日 × 模型精确 Token 与费用明细');
+    }
+
+    const byCycle = new Map();
+    for (const r of actRows.bills) {
+      const cy = r.day.slice(0, 7);
+      if (!byCycle.has(cy)) byCycle.set(cy, new Map());
+      const dm = byCycle.get(cy);
+      if (!dm.has(r.day)) dm.set(r.day, []);
+      dm.get(r.day).push(r);
+    }
+    if (!byCycle.has(cycle)) byCycle.set(cycle, new Map());
+
+    const cycles = [];
+    for (const [cy, dayRows] of byCycle) {
+      const days = daysInCycle(cy, cy === cycle ? today : lastDayOf(cy));
+      const monthRows = rollupMonth([...dayRows.values()].flat());
+      this.store.replaceBillCycle('openrouter', cy, 'openrouter', dayRows, days, monthRows, cy < cycle);
+      this.store.markCycle('openrouter', cy, ['openrouter'], cy < cycle);
+      cycles.push({ cycle: cy, lines: monthRows.length });
+    }
+    if (actRows.usage.length) {
+      const uDays = [...new Set(actRows.usage.map(u => u.day))].sort();
+      this.store.replaceUsage('openrouter', uDays[0], uDays.at(-1), actRows.usage);
+    }
+    return { cycles, usage: actRows.usage.length, warnings };
+  }
+
+  /* ===================== Anthropic（Claude / Anthropic 协议） ===================== */
+  async syncAnthropicMeta(c) {
+    const P = (t, d, n) => this.setProgress('anthropic', 'meta', t, d, n);
+    P('读取 Anthropic 工作空间与 API Key…');
+    const host = (() => { try { return new URL(c.baseUrl).host; } catch { return c.baseUrl; } })();
+    let wsList = [], keyList = [], adminMode = false;
+    try {
+      const [wss, ks] = await Promise.all([c.listWorkspaces(), c.listApiKeys()]);
+      adminMode = true;
+      const wsNameMap = new Map();
+      wsList = wss.map(w => {
+        const id = 'ant:' + String(w.id || '');
+        const name = w.name || w.id || 'Anthropic Default';
+        wsNameMap.set(id, name);
+        return { workspaceId: id, workspaceName: name, region: w.data_residency?.workspace_geo || 'global', serviceSite: host, gmtCreate: w.created_at ? Date.parse(w.created_at) || null : null };
+      }).filter(w => w.workspaceId !== 'ant:');
+      if (!wsList.length) wsList = [{ workspaceId: 'ant:default', workspaceName: 'Anthropic', region: 'global', serviceSite: host }];
+      keyList = ks.map(k => {
+        const rawWs = k.workspace_id || k.scope?.workspace_id || '';
+        const wsId = rawWs ? 'ant:' + rawWs : 'ant:default';
+        return {
+          apiKeyId: 'ant:' + String(k.id || ''),
+          apiKeyValue: k.partial_key_hint || maskSecretKey(c.apiKey),
+          description: k.name || k.id || 'Anthropic Key',
+          workspaceId: wsId, workspaceName: wsNameMap.get(wsId) || 'Anthropic',
+          disabled: String(k.status || '').toLowerCase() !== 'active',
+          auth: { type: 'All', modelAccessScope: { allowAllModels: true, accessibleModels: [] }, accessIps: [] },
+          createdBy: k.created_by?.id || '',
+          gmtCreate: k.created_at ? Date.parse(k.created_at) || null : null,
+        };
+      }).filter(k => k.apiKeyId !== 'ant:');
+    } catch {
+      // 普通 Anthropic Key 或第三方 Anthropic 协议代理：拉取 /v1/models
+      const models = await c.listModels().catch(() => []);
+      const modelIds = models.map(m => String(m.id || '')).filter(Boolean);
+      wsList = [{ workspaceId: 'ant:default', workspaceName: host === 'api.anthropic.com' ? 'Anthropic Claude' : `Anthropic · ${host}`, region: 'global', serviceSite: host }];
+      keyList = [{
+        apiKeyId: 'ant:default', apiKeyValue: maskSecretKey(c.apiKey),
+        description: host === 'api.anthropic.com' ? 'Anthropic API Key' : `Anthropic 代理 (${host})`,
+        workspaceId: 'ant:default', workspaceName: wsList[0].workspaceName, disabled: false,
+        auth: { type: 'All', modelAccessScope: { allowAllModels: true, accessibleModels: modelIds }, accessIps: [] },
+      }];
+    }
+    const changes = this.store.applyMeta('anthropic', wsList, keyList, { markMissing: true });
+    return { workspaces: wsList.length, keys: keyList.length, adminMode, changes };
+  }
+
+  async syncAnthropicBills(c) {
+    const P = (t, d, n) => this.setProgress('anthropic', 'bills', t, d, n);
+    P('同步 Anthropic 用量与费用报告…');
+    const today = todayIn(this.tz);
+    const cycle = today.slice(0, 7);
+    const start = `${cycle}-01T00:00:00Z`;
+    const end = `${addDays(today, 1)}T00:00:00Z`;
+    const warnings = [];
+    let usageBuckets = [], costBuckets = [];
+    try {
+      usageBuckets = await c.getUsageReport(start, end);
+    } catch {
+      warnings.push('当前 Key 无 Anthropic Admin 用量报告权限（需 sk-ant-admin... 组织管理员 Key 才可拉取用量与账单报告）');
+    }
+    try {
+      costBuckets = await c.getCostReport(start, end);
+    } catch {
+      if (!warnings.length) warnings.push('无法读取 Anthropic 费用报告（cost_report），仅保留 Token 用量');
+    }
+
+    const { bills, usage } = anthropicReportsToRows(usageBuckets, costBuckets, { usdRate: c.usdRate });
+    const days = daysInCycle(cycle, today);
+    const dayRows = new Map();
+    for (const r of bills) {
+      if (r.day.slice(0, 7) !== cycle) continue;
+      if (!dayRows.has(r.day)) dayRows.set(r.day, []);
+      dayRows.get(r.day).push(r);
+    }
+    const monthRows = rollupMonth([...dayRows.values()].flat());
+    this.store.replaceBillCycle('anthropic', cycle, 'anthropic', dayRows, days, monthRows, false);
+    this.store.markCycle('anthropic', cycle, ['anthropic'], false);
+    if (usage.length) {
+      const uDays = [...new Set(usage.map(u => u.day))].sort();
+      this.store.replaceUsage('anthropic', uDays[0], uDays.at(-1), usage);
+    }
+    return { cycles: [{ cycle, lines: monthRows.length, usage: usage.length }], warnings };
+  }
+
+  /* ===================== 通用 OpenAI 兼容代理商 / 网关 ===================== */
+  async syncOpenAICompatMeta(c) {
+    const P = (t, d, n) => this.setProgress('openai_compat', 'meta', t, d, n);
+    P(`读取 ${c.name} 模型列表…`);
+    const models = await c.listModels().catch(() => []);
+    const modelIds = models.map(m => String(m.id || '')).filter(Boolean);
+    const host = (() => { try { return new URL(c.baseUrl).host; } catch { return c.baseUrl; } })();
+    const ws = [{ workspaceId: 'oc:default', workspaceName: c.name, region: 'custom', serviceSite: host }];
+    const keys = [{
+      apiKeyId: 'oc:default', apiKeyValue: maskSecretKey(c.apiKey), description: `${c.name} Key`,
+      workspaceId: 'oc:default', workspaceName: c.name, disabled: false,
+      auth: { type: 'All', modelAccessScope: { allowAllModels: true, accessibleModels: modelIds }, accessIps: [] },
+    }];
+    const changes = this.store.applyMeta('openai_compat', ws, keys, { markMissing: true });
+    return { workspaces: 1, keys: 1, models: modelIds.length, changes };
+  }
+
+  async syncOpenAICompatBills(c) {
+    const P = (t, d, n) => this.setProgress('openai_compat', 'bills', t, d, n);
+    P(`同步 ${c.name} 用量与费用…`);
+    const today = todayIn(this.tz);
+    const cycle = today.slice(0, 7);
+    const days = daysInCycle(cycle, today);
+    const mul = c.currency === 'USD' ? c.usdRate : 1;
+    const warnings = [];
+    const dayRows = new Map();
+
+    // 1. 优先尝试标准 OpenAI / OneAPI / NewAPI /dashboard/billing/usage
+    let synced = false;
+    try {
+      const u = await c.getUsage(days[0], addDays(today, 1));
+      if (Array.isArray(u.daily_costs) && u.daily_costs.length) {
+        for (const dc of u.daily_costs) {
+          const d = new Date(Number(dc.timestamp) * 1000).toISOString().slice(0, 10);
+          const list = [];
+          for (const li of dc.line_items || []) {
+            const cost = (Number(li.cost) || 0) / 100 * mul;
+            if (cost > 0) list.push(makeBillRow({ day: d, provider: 'openai_compat', apiKeyId: 'oc:default', workspaceId: 'oc:default', model: String(li.name || c.name), io: '', tokens: null, cost, productDetail: c.name }));
+          }
+          if (list.length) dayRows.set(d, list);
+        }
+        synced = true;
+      } else if (u.total_usage != null) {
+        const total = (Number(u.total_usage) || 0) / 100 * mul;
+        if (total > 0) dayRows.set(today, [makeBillRow({ day: today, provider: 'openai_compat', apiKeyId: 'oc:default', workspaceId: 'oc:default', model: c.name, io: '', tokens: null, cost: total, productDetail: c.name })]);
+        synced = true;
+      }
+    } catch { /* 继续尝试余额接口 */ }
+
+    // 2. 回退到 /user/balance 差值追踪
+    if (!synced) {
+      try {
+        const bal = await c.getUserBalance();
+        const infos = Array.isArray(bal.balance_infos) ? bal.balance_infos : [];
+        const totalCny = infos.reduce((s, x) => s + (Number(x.total_balance) || 0) * (String(x.currency).toUpperCase() === 'USD' ? c.usdRate : 1), 0);
+        const prevSnap = this.store.getSetting('openaiCompat.lastSnap', null);
+        const dailyMap = { ...(this.store.getSetting('openaiCompat.dailySpend', {}) || {}) };
+        if (prevSnap && typeof prevSnap.totalCny === 'number' && prevSnap.totalCny > totalCny + 0.0001) {
+          dailyMap[today] = +((Number(dailyMap[today]) || 0) + (prevSnap.totalCny - totalCny)).toFixed(6);
+        }
+        this.store.setSetting('openaiCompat.lastSnap', { day: today, totalCny: +totalCny.toFixed(6), ts: Date.now() });
+        this.store.setSetting('openaiCompat.dailySpend', dailyMap);
+        for (const d of days) {
+          const spend = Number(dailyMap[d]) || 0;
+          if (spend > 0) dayRows.set(d, [makeBillRow({ day: d, provider: 'openai_compat', apiKeyId: 'oc:default', workspaceId: 'oc:default', model: c.name, io: '', tokens: null, cost: spend, productDetail: c.name })]);
+        }
+        synced = true;
+      } catch {
+        warnings.push(`${c.name} 未开放账单/余额接口，仅同步可用模型列表`);
+      }
+    }
+
+    const monthRows = rollupMonth([...dayRows.values()].flat());
+    this.store.replaceBillCycle('openai_compat', cycle, 'openai_compat', dayRows, days, monthRows, false);
+    this.store.markCycle('openai_compat', cycle, ['openai_compat'], false);
+    return { cycles: [{ cycle, lines: monthRows.length }], warnings };
   }
 
   /* ===================== 状态 ===================== */

@@ -7,6 +7,9 @@ import {
 } from '../core.js';
 import { sparkline, columnChart, lineChart, rankList, divergingList, segbar, legendList, topParts, legendHtml, bindActivate, bindLegend } from '../charts.js';
 import { computeInsights, cacheSavings } from '../insights.js';
+import { computeExecutiveValue, VALUE_BENCHMARK } from '../value.js';
+import { renderFlowTopology } from '../flow.js';
+import { editModelAuth } from './keys.js';
 import { TOKS, tType } from '../stats.js';
 import { computeFindings, SEVERITY } from './governance.js';
 import { setupVisible, setupCard, noBillData, freshenStatus } from '../setup.js';
@@ -31,7 +34,9 @@ export function render(v) {
   const varOpts = fixSeg('varBy', dimOpts({ key: 'Key', model: '模型', ws: '空间' }));
   const tokOpts = fixSeg('tokBy', { type: '类型', model: '模型', key: 'Key' });
   if (!['daily', 'monthly'].includes(ui.tokMode)) ui.tokMode = 'daily';
+  if (!['tokens', 'cost'].includes(ui.flowMode)) ui.flowMode = 'tokens';
   const lines = filterLines(), prevLines = filterLines(state.prev), daily = filterLines(state.daily);
+  const valStats = computeExecutiveValue();
   const cur = aggAll(lines), prev = aggAll(prevLines);
   const days = uniq(daily.map(l => l.date)).sort();
   const dayCost = new Map(); daily.forEach(l => dayCost.set(l.date, (dayCost.get(l.date) || 0) + metricVal(l)));
@@ -64,8 +69,74 @@ export function render(v) {
   const monthDays = p.mode === 'month' ? daysBetween(p.from, lastDayOfCycle(p.cycle)) : cum.length;
   const cnt = v => `${v} 个`, pctF = v => (v * 100).toFixed(1) + '%';
   const ms = n => (noBills ? '—' : moneyShort(n)), NB = '尚无账单数据';
+  const gaugeR = 42, gaugeC = 2 * Math.PI * gaugeR, gaugeOff = gaugeC * (1 - valStats.healthScore / 100);
+  const syncAge = (() => {
+    const provs = state.status?.sync?.providers || {};
+    const ts = Math.max(0, ...Object.values(provs).map(x => Math.max(x?.meta?.lastSuccessAt || 0, x?.bills?.lastSuccessAt || 0)));
+    if (!ts) return '实时遥测就绪';
+    const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
+    return mins < 2 ? '刚刚同步' : mins < 60 ? `${mins} 分钟前同步` : `${Math.round(mins / 60)} 小时前同步`;
+  })();
+  const roiTip = `零配置估算基准：每 ${VALUE_BENCHMARK.outTokensPerHour.toLocaleString()} 输出 tokens ≈ 1 小时人工撰写/编码产出，每 ${VALUE_BENCHMARK.inTokensPerHour.toLocaleString()} 输入 tokens ≈ 1 小时文档审阅工时；按 ¥${VALUE_BENCHMARK.cnyPerPersonDay}/人·天折算等效产值，ROI = 等效产值 ÷ AI 投入。`;
 
   v.innerHTML = `${setup ? setupCard(false) : ''}
+  <section class="cmd-deck" aria-label="AI 指挥舱与高管速览">
+    <div class="cmd-main">
+      <div class="cmd-head">
+        <span class="live-badge"><i class="live-dot"></i>LIVE · AI 算力价值指挥舱</span>
+        <span class="cmd-meta">${esc(syncAge)} · ${esc(state.providers.map(p => PROVIDERS[p] || p).join(' + ') || '多云接入')}</span>
+      </div>
+      <ul class="cmd-brief" id="cmdBrief">
+        ${valStats.brief.map((b, i) => `<li class="brief-row"><span class="pill ${b.tone === 'blue' ? 'info' : b.tone}">${esc(b.tag)}</span><div class="brief-txt">${b.html}</div>${b.authIds && !state.share && state.me?.role === 'admin' ? `<button type="button" class="btn sm primary brief-act" data-brief-auth="${i}">${esc(b.goLabel || '一键授权')}</button>` : b.go ? `<button type="button" class="btn sm ghost brief-act" data-go="${esc(b.go)}">${esc(b.goLabel || '查看')} →</button>` : ''}</li>`).join('')}
+      </ul>
+    </div>
+    <div class="cmd-health" title="四维 AI 运营健康度评分（零配置自动评估）">
+      <div class="gauge-wrap">
+        <svg class="gauge-svg" viewBox="0 0 104 104" aria-label="AI 运营健康度 ${valStats.healthScore} 分">
+          <circle class="gauge-bg" cx="52" cy="52" r="${gaugeR}"/>
+          <circle class="gauge-fg" cx="52" cy="52" r="${gaugeR}" style="stroke:${valStats.healthGrade.color};stroke-dasharray:${gaugeC.toFixed(1)};stroke-dashoffset:${gaugeOff.toFixed(1)}"/>
+        </svg>
+        <div class="gauge-center"><b class="num">${valStats.healthScore}</b><span>${esc(valStats.healthGrade.label)}</span></div>
+      </div>
+      <div class="health-dims">
+        ${valStats.healthDims.map(d => `<div class="hdim" title="${esc(d.tip)}"><div class="hdim-h"><span>${esc(d.label)}</span><b class="num">${d.score}/${d.max}</b></div><div class="hdim-bar"><i style="width:${(d.score / d.max * 100).toFixed(0)}%"></i></div></div>`).join('')}
+      </div>
+    </div>
+  </section>
+
+  <div class="val-strip" aria-label="价值收益与效率增长">
+    <section class="val-card" data-vtone="emerald" title="${esc(roiTip)}">
+      <div class="val-h"><span>AI 等效产值 &amp; ROI</span>${valStats.roi != null ? `<span class="roi-badge">${valStats.roi >= 100 ? valStats.roi.toFixed(0) : valStats.roi.toFixed(1)}× ROI</span>` : ''}</div>
+      <div class="val-num">${noBills || !valStats.estValue ? '—' : moneyShort(valStats.estValue)}</div>
+      <div class="val-sub">等效 <b>${valStats.personDays >= 10 ? valStats.personDays.toFixed(0) : valStats.personDays.toFixed(1)} 人·天</b>生产力${valStats.outputGrowth != null ? ` · 产出环比 <b class="${valStats.outputGrowth >= 0 ? 'ok-text' : 'warn-text'}">${valStats.outputGrowth >= 0 ? '+' : ''}${(valStats.outputGrowth * 100).toFixed(1)}%</b>` : ''}</div>
+    </section>
+    <section class="val-card" data-vtone="cyan">
+      <div class="val-h"><span>累计优化节流收益</span>${valStats.savingsRate > 0.005 ? `<span class="pill good">省 ${(valStats.savingsRate * 100).toFixed(1)}%</span>` : ''}</div>
+      <div class="val-num">${noBills ? '—' : moneyShort(valStats.totalSaved)}</div>
+      <div class="val-sub">缓存直省 <b>${moneyShort(valStats.cacheSaved)}</b> · 折扣与抵扣 <b>${moneyShort(valStats.discountSaved)}</b></div>
+    </section>
+    <section class="val-card" data-vtone="indigo">
+      <div class="val-h"><span>单位算力效能</span>${valStats.unitCostDrop != null ? `<span class="pill ${valStats.unitCostDrop >= 0 ? 'good' : 'warn'}">${valStats.unitCostDrop >= 0 ? '降本 ' : '上升 '}${Math.abs(valStats.unitCostDrop * 100).toFixed(1)}%</span>` : ''}</div>
+      <div class="val-num">${perM == null ? '—' : `${money(perM)}<small> / M</small>`}</div>
+      <div class="val-sub">缓存命中 <b>${hit == null ? '—' : (hit * 100).toFixed(1) + '%'}</b>${valStats.hitDeltaPp != null ? `（${valStats.hitDeltaPp >= 0 ? '+' : ''}${valStats.hitDeltaPp.toFixed(1)}pp）` : ''} · 活跃率 <b>${(valStats.activeRate * 100).toFixed(0)}%</b></div>
+    </section>
+    <section class="val-card" data-vtone="amber">
+      <div class="val-h"><span>智能提效潜力</span>${valStats.opportunities.length ? `<span class="pill warn">${valStats.opportunities.length} 项可优化</span>` : '<span class="pill good">已达最优</span>'}</div>
+      <div class="val-num">${valStats.potentialSavings >= 1 ? moneyShort(valStats.potentialSavings) : valStats.broadKeys ? `${valStats.broadKeys}<small> 个全权 Key</small>` : '最优'}</div>
+      <div class="val-sub">${valStats.opportunities[0] ? esc(valStats.opportunities[0].title.slice(0, 32)) : '缓存、分时与权限均已处于健康水位'}</div>
+    </section>
+  </div>
+
+  <section class="panel flow-panel" aria-label="端到端 AI 算力与价值流向">
+    <div class="panel-h">
+      <h3>AI 算力链路与价值流向全景</h3>
+      ${help('实时呈现从「云厂商与代理网关 → 业务单元（成本中心/空间） → 大模型矩阵 → 价值与效能出口」的端到端流向。悬停任意节点可点亮完整上下游链路，点击节点可直接下钻分析。')}
+      <span class="sub">悬停点亮整条链路 · 点击节点下钻</span>
+      <div class="actions">${segCtl('flowMode', { tokens: '算力流 (Tokens)', cost: '资金流 (费用)' })}</div>
+    </div>
+    <div id="flowTopology"></div>
+  </section>
+
   <div class="kpis">
     <section class="kpi hero" aria-label="本期费用">
       <div class="kpi-h"><span class="kpi-ico">${icon('wallet')}</span><span>${p.mode === 'month' ? `${esc(p.cycle)} 账期费用` : '所选周期费用'} · ${METRICS[ui.f.metric]}</span></div>
@@ -137,6 +208,13 @@ export function render(v) {
 
   drawTrend(daily, days, avgDay, fc);
   drawTokens(daily, days);
+  renderFlowTopology($('#flowTopology', v), lines, { mode: ui.flowMode, valueStats: valStats });
+  v.querySelectorAll('[data-brief-auth]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const item = valStats.brief[Number(btn.dataset.briefAuth)];
+      if (item?.authIds?.length) editModelAuth(item.authIds);
+    });
+  });
 
   // 关键发现
   const ins = computeInsights();

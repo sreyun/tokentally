@@ -15,6 +15,7 @@ import { SyncService, todayIn, addDays, addMonths, isCycleFinal, hourIn, PROVIDE
 import { AlertService, ALERT_TYPES, EVENT_TYPES, MAX_CHANNELS, validateWebhook, cleanMobiles, isPrivateIp, cleanScope, cut, rejectedNote } from './alerts.mjs';
 import { selfTest, AliyunClient, explainAliyunError, callLog, MS_REGIONS, BSS_ENDPOINTS } from './aliyun.mjs';
 import { tc3SelfTest, TencentClient, explainTencentError, TC_REGIONS, TC_SITES } from './tencent.mjs';
+import { DeepSeekClient, OpenRouterClient, AnthropicClient, OpenAICompatClient, explainProviderError, maskSecretKey } from './providers.mjs';
 import { seedDemo, clearDemo, demoStale } from './demo.mjs';
 import { PromClient, dayStartSec, validateCalls, discover, fetchCalls, buildUsageRows, buildQuery, DEFAULT_CALLS, MAPPING_FIELDS, PROM_AUTH } from './prom.mjs';
 import { configureIpLoc, ipLoc, ipLocInfo } from './iploc.mjs';
@@ -27,7 +28,7 @@ import {
   upgradePageHtml, upgradePageJs, licenseUpgradeHint, PRO_LIMITS, PRODUCT_CODE, DEFAULT_HUB_URL,
 } from './license.mjs';
 
-const VERSION = '1.11.0';
+const VERSION = '1.14.0';
 
 /* ===================================================================
  * 系统日志：所有运行日志同时输出到控制台并写入数据库（system_log，保留 SYSTEM_LOG_DAYS 天），
@@ -662,12 +663,20 @@ function statusOut({ admin = false } = {}) {
 }
 
 function adminSettingsOut() {
-  let id = '', tid = '';
+  let id = '', tid = '', dsk = '', ork = '', ank = '', ock = '';
   try { id = store.getSecret('aliyun.accessKeyId'); } catch { /* undecryptable */ }
   try { tid = store.getSecret('tencent.secretId'); } catch { /* undecryptable */ }
+  try { dsk = store.getSecret('deepseek.apiKey'); } catch { /* undecryptable */ }
+  try { ork = store.getSecret('openrouter.apiKey'); } catch { /* undecryptable */ }
+  try { ank = store.getSecret('anthropic.apiKey'); } catch { /* undecryptable */ }
+  try { ock = store.getSecret('openai_compat.apiKey'); } catch { /* undecryptable */ }
   return {
     aliyun: { ...store.aliyunSettings(), accessKeyId: maskId(id), secretState: secretState('aliyun') },
     tencent: { ...store.tencentSettings(), secretId: maskId(tid), secretState: secretState('tencent'), endpointOverride: !!config.tencentEndpoint },
+    deepseek: { ...store.deepseekSettings(), apiKey: maskSecretKey(dsk), secretState: secretState('deepseek'), balance: store.getSetting('deepseek.balance', null) },
+    openrouter: { ...store.openrouterSettings(), apiKey: maskSecretKey(ork), secretState: secretState('openrouter'), credits: store.getSetting('openrouter.credits', null) },
+    anthropic: { ...store.anthropicSettings(), apiKey: maskSecretKey(ank), secretState: secretState('anthropic') },
+    openaiCompat: { ...store.openaiCompatSettings(), apiKey: maskSecretKey(ock), secretState: secretState('openai_compat') },
     aliyunCalls: aliyunCallsOut(),
     sync: store.syncSettings(),
     alerts: alerts.out(),
@@ -763,7 +772,7 @@ async function putSettings(body, ctx) {
     if (!store.getSetting('demo', false)) return;
     clearDemo(store); sync.resetSchedule(); store.audit(ctx.user.username, ctx.ip, 'demo.clear', null);
   };
-  for (const k of ['aliyun', 'tencent', 'aliyunCalls', 'branding', 'sync']) if (body[k] != null && !obj(body[k])) throw new HttpError(400, `设置分区 ${k} 格式不正确`);
+  for (const k of ['aliyun', 'tencent', 'deepseek', 'openrouter', 'anthropic', 'openaiCompat', 'aliyunCalls', 'branding', 'sync']) if (body[k] != null && !obj(body[k])) throw new HttpError(400, `设置分区 ${k} 格式不正确`);
 
   if (body.aliyun) {
     const a = body.aliyun;
@@ -828,6 +837,85 @@ async function putSettings(body, ctx) {
         store.audit(ctx.user.username, ctx.ip, 'tencent.key.update', { secretId: maskId(id || store.getSecret('tencent.secretId')) });
       }
       if ((id || key || next.region !== cur.region || next.site !== cur.site) && secretState('tencent') === 'ok') sync.credentialsChanged('tencent');
+    });
+  }
+  const cleanBaseUrl = (raw, fallback) => {
+    const u = typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+    if (!u) return fallback;
+    if (!/^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i.test(u) || u.length > 300) throw new HttpError(400, 'API Base URL 格式不正确（应为 http(s)://host[/path]）');
+    return u;
+  };
+  const cleanRate = (v, fallback) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n <= 100 ? +n.toFixed(4) : fallback; };
+  if (body.deepseek) {
+    const d = body.deepseek, cur = store.deepseekSettings();
+    const next = { baseUrl: cleanBaseUrl(d.baseUrl, cur.baseUrl), usdRate: cleanRate(d.usdRate, cur.usdRate) };
+    const apiKey = typeof d.apiKey === 'string' ? d.apiKey.trim() : '';
+    if (apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new HttpError(400, 'DeepSeek API Key 格式不正确');
+    if (apiKey || d.clearKey) {
+      if (!d.confirmPassword) throw new HttpError(400, '修改 DeepSeek API Key 需要输入当前登录密码确认');
+      confirms.push([d.confirmPassword, 'deepseek.key.update']);
+    }
+    applies.push(() => {
+      store.setSetting('deepseek', next); diff('deepseek', cur, next);
+      if (d.clearKey) { store.setSecret('deepseek.apiKey', ''); changed.push('deepseek.apiKey.cleared'); store.audit(ctx.user.username, ctx.ip, 'deepseek.key.update', { cleared: true }); }
+      else if (apiKey) { clearDemoIfNeeded(); store.setSecret('deepseek.apiKey', apiKey); changed.push('deepseek.apiKey'); store.audit(ctx.user.username, ctx.ip, 'deepseek.key.update', { apiKey: maskSecretKey(apiKey) }); }
+      if ((apiKey || next.baseUrl !== cur.baseUrl) && secretState('deepseek') === 'ok') sync.credentialsChanged('deepseek');
+    });
+  }
+  if (body.openrouter) {
+    const o = body.openrouter, cur = store.openrouterSettings();
+    const next = { baseUrl: cleanBaseUrl(o.baseUrl, cur.baseUrl), usdRate: cleanRate(o.usdRate, cur.usdRate) };
+    const apiKey = typeof o.apiKey === 'string' ? o.apiKey.trim() : '';
+    if (apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new HttpError(400, 'OpenRouter API Key 格式不正确');
+    if (apiKey || o.clearKey) {
+      if (!o.confirmPassword) throw new HttpError(400, '修改 OpenRouter API Key 需要输入当前登录密码确认');
+      confirms.push([o.confirmPassword, 'openrouter.key.update']);
+    }
+    applies.push(() => {
+      store.setSetting('openrouter', next); diff('openrouter', cur, next);
+      if (o.clearKey) { store.setSecret('openrouter.apiKey', ''); changed.push('openrouter.apiKey.cleared'); store.audit(ctx.user.username, ctx.ip, 'openrouter.key.update', { cleared: true }); }
+      else if (apiKey) { clearDemoIfNeeded(); store.setSecret('openrouter.apiKey', apiKey); changed.push('openrouter.apiKey'); store.audit(ctx.user.username, ctx.ip, 'openrouter.key.update', { apiKey: maskSecretKey(apiKey) }); }
+      if ((apiKey || next.baseUrl !== cur.baseUrl) && secretState('openrouter') === 'ok') sync.credentialsChanged('openrouter');
+    });
+  }
+  if (body.anthropic) {
+    const an = body.anthropic, cur = store.anthropicSettings();
+    const ver = typeof an.version === 'string' && /^[0-9-]{4,20}$/.test(an.version.trim()) ? an.version.trim() : cur.version;
+    const next = { baseUrl: cleanBaseUrl(an.baseUrl, cur.baseUrl), version: ver, usdRate: cleanRate(an.usdRate, cur.usdRate) };
+    const apiKey = typeof an.apiKey === 'string' ? an.apiKey.trim() : '';
+    if (apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new HttpError(400, 'Anthropic API Key 格式不正确');
+    if (apiKey || an.clearKey) {
+      if (!an.confirmPassword) throw new HttpError(400, '修改 Anthropic API Key 需要输入当前登录密码确认');
+      confirms.push([an.confirmPassword, 'anthropic.key.update']);
+    }
+    applies.push(() => {
+      store.setSetting('anthropic', next); diff('anthropic', cur, next);
+      if (an.clearKey) { store.setSecret('anthropic.apiKey', ''); changed.push('anthropic.apiKey.cleared'); store.audit(ctx.user.username, ctx.ip, 'anthropic.key.update', { cleared: true }); }
+      else if (apiKey) { clearDemoIfNeeded(); store.setSecret('anthropic.apiKey', apiKey); changed.push('anthropic.apiKey'); store.audit(ctx.user.username, ctx.ip, 'anthropic.key.update', { apiKey: maskSecretKey(apiKey) }); }
+      if ((apiKey || next.baseUrl !== cur.baseUrl || next.version !== cur.version) && secretState('anthropic') === 'ok') sync.credentialsChanged('anthropic');
+    });
+  }
+  if (body.openaiCompat) {
+    const g = body.openaiCompat, cur = store.openaiCompatSettings();
+    const name = typeof g.name === 'string' ? cut(g.name.replace(/[<>"'`\\\u0000-\u001f]/g, '').trim(), 32) || cur.name : cur.name;
+    const next = {
+      name,
+      protocol: g.protocol === 'anthropic' ? 'anthropic' : 'openai',
+      baseUrl: g.baseUrl === '' ? '' : cleanBaseUrl(g.baseUrl, cur.baseUrl),
+      currency: g.currency === 'USD' ? 'USD' : 'CNY',
+      usdRate: cleanRate(g.usdRate, cur.usdRate),
+    };
+    const apiKey = typeof g.apiKey === 'string' ? g.apiKey.trim() : '';
+    if (apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new HttpError(400, '代理网关 API Key 格式不正确');
+    if (apiKey || g.clearKey) {
+      if (!g.confirmPassword) throw new HttpError(400, '修改通用代理网关 API Key 需要输入当前登录密码确认');
+      confirms.push([g.confirmPassword, 'openai_compat.key.update']);
+    }
+    applies.push(() => {
+      store.setSetting('openaiCompat', next); diff('openaiCompat', cur, next);
+      if (g.clearKey) { store.setSecret('openai_compat.apiKey', ''); changed.push('openaiCompat.apiKey.cleared'); store.audit(ctx.user.username, ctx.ip, 'openai_compat.key.update', { cleared: true }); }
+      else if (apiKey) { clearDemoIfNeeded(); store.setSecret('openai_compat.apiKey', apiKey); changed.push('openaiCompat.apiKey'); store.audit(ctx.user.username, ctx.ip, 'openai_compat.key.update', { apiKey: maskSecretKey(apiKey), baseUrl: next.baseUrl }); }
+      if ((apiKey || next.baseUrl !== cur.baseUrl) && secretState('openai_compat') === 'ok' && next.baseUrl) sync.credentialsChanged('openai_compat');
     });
   }
   if (body.aliyunCalls) {
@@ -936,8 +1024,136 @@ async function testTencent(body) {
   return out;
 }
 
+async function testDeepSeek(body) {
+  const cur = store.deepseekSettings();
+  const apiKey = str(body.apiKey) || sync.credentials('deepseek')?.apiKey || '';
+  if (!apiKey) throw new HttpError(400, '请先填写 DeepSeek API Key');
+  const baseUrl = str(body.baseUrl) || cur.baseUrl;
+  const client = new DeepSeekClient({ apiKey, baseUrl, usdRate: Number(body.usdRate) || cur.usdRate });
+  const tests = [
+    ['DeepSeek · 账户余额（GET /user/balance）', async () => {
+      const r = await client.getBalance();
+      const infos = (r.balance_infos || []).map(b => `${b.currency} ${b.total_balance}（赠金 ${b.granted_balance} / 充值 ${b.topped_up_balance}）`).join('；');
+      return `${r.is_available === false ? '余额不足' : '可用'}${infos ? ' · ' + infos : ''}`;
+    }],
+    ['DeepSeek · 可用模型（GET /models）', async () => {
+      const ms = await client.listModels();
+      return `${ms.length} 个模型（${ms.slice(0, 4).map(m => m.id).join('、')}）`;
+    }],
+  ];
+  const out = [];
+  for (const [name, fn] of tests) {
+    try { out.push({ name, ok: true, detail: await fn() }); }
+    catch (e) { out.push({ name, ok: false, error: `${e.code || ''} ${e.aliMessage || e.message}`.trim(), hint: explainProviderError('DeepSeek', e) }); }
+  }
+  return out;
+}
+
+async function testOpenRouter(body) {
+  const cur = store.openrouterSettings();
+  const apiKey = str(body.apiKey) || sync.credentials('openrouter')?.apiKey || '';
+  if (!apiKey) throw new HttpError(400, '请先填写 OpenRouter API Key');
+  const baseUrl = str(body.baseUrl) || cur.baseUrl;
+  const client = new OpenRouterClient({ apiKey, baseUrl, usdRate: Number(body.usdRate) || cur.usdRate });
+  const tests = [
+    ['OpenRouter · 账户额度（GET /credits）', async () => {
+      const c = await client.getCredits();
+      return `总额度 $${Number(c.total_credits || 0).toFixed(2)} · 已使用 $${Number(c.total_usage || 0).toFixed(4)}`;
+    }],
+    ['OpenRouter · 密钥管理（GET /keys · Provisioning Key）', async () => {
+      try {
+        const ks = await client.listKeys();
+        return `Provisioning Key 权限正常，共 ${ks.length} 个 API Key`;
+      } catch {
+        const k = await client.getCurrentKey();
+        return `普通 API Key（${k.label || '已认证'}），今日已用 $${Number(k.usage_daily || 0).toFixed(4)}（改用 Provisioning Key 可拉取全部 Key 与模型明细）`;
+      }
+    }],
+    ['OpenRouter · 模型目录（GET /models）', async () => {
+      const ms = await client.listModels();
+      return `共 ${ms.length} 个在线模型`;
+    }],
+  ];
+  const out = [];
+  for (const [name, fn] of tests) {
+    try { out.push({ name, ok: true, detail: await fn() }); }
+    catch (e) { out.push({ name, ok: false, error: `${e.code || ''} ${e.aliMessage || e.message}`.trim(), hint: explainProviderError('OpenRouter', e) }); }
+  }
+  return out;
+}
+
+async function testAnthropic(body) {
+  const cur = store.anthropicSettings();
+  const apiKey = str(body.apiKey) || sync.credentials('anthropic')?.apiKey || '';
+  if (!apiKey) throw new HttpError(400, '请先填写 Anthropic API Key');
+  const baseUrl = str(body.baseUrl) || cur.baseUrl;
+  const version = str(body.version) || cur.version;
+  const client = new AnthropicClient({ apiKey, baseUrl, version, usdRate: Number(body.usdRate) || cur.usdRate });
+  const tests = [
+    ['Anthropic · 组织管理（Admin API /organizations/api_keys）', async () => {
+      try {
+        const [wss, ks] = await Promise.all([client.listWorkspaces(), client.listApiKeys()]);
+        return `Admin Key 权限正常：${wss.length} 个工作空间 · ${ks.length} 个 API Key（支持同步精确用量与账单报告）`;
+      } catch (e) {
+        if (/401|403|permission|admin/i.test(`${e.code} ${e.aliMessage} ${e.message}`)) {
+          return '当前为普通 API Key 或第三方 Anthropic 协议代理（如需同步官方组织用量与账单，请使用 sk-ant-admin...）';
+        }
+        throw e;
+      }
+    }],
+    ['Anthropic · 可用模型（GET /v1/models · x-api-key）', async () => {
+      const ms = await client.listModels();
+      return `连接成功，共 ${ms.length} 个模型${ms.length ? '（' + ms.slice(0, 4).map(m => m.id).join('、') + '）' : ''}`;
+    }],
+  ];
+  const out = [];
+  for (const [name, fn] of tests) {
+    try { out.push({ name, ok: true, detail: await fn() }); }
+    catch (e) { out.push({ name, ok: false, error: `${e.code || ''} ${e.aliMessage || e.message}`.trim(), hint: explainProviderError('Anthropic', e) }); }
+  }
+  return out;
+}
+
+async function testOpenAICompat(body) {
+  const cur = store.openaiCompatSettings();
+  const apiKey = str(body.apiKey) || sync.credentials('openai_compat')?.apiKey || '';
+  const baseUrl = str(body.baseUrl) || cur.baseUrl;
+  if (!baseUrl) throw new HttpError(400, '请先填写代理网关 Base URL');
+  if (!apiKey) throw new HttpError(400, '请先填写代理网关 API Key');
+  const protocol = body.protocol === 'anthropic' ? 'anthropic' : (body.protocol === 'openai' ? 'openai' : cur.protocol);
+  const client = new OpenAICompatClient({ apiKey, baseUrl, name: str(body.name) || cur.name, protocol, currency: body.currency || cur.currency, usdRate: Number(body.usdRate) || cur.usdRate });
+  const today = todayIn(config.billTz);
+  const protoTag = protocol === 'anthropic' ? 'Anthropic 协议' : 'OpenAI 协议';
+  const tests = [
+    [`${client.name} · 模型列表（${protoTag} GET /v1/models）`, async () => {
+      const ms = await client.listModels();
+      return `连接成功，发现 ${ms.length} 个模型${ms.length ? '（' + ms.slice(0, 4).map(m => m.id).join('、') + '）' : ''}`;
+    }],
+    [`${client.name} · 账单 / 余额探测`, async () => {
+      try {
+        const u = await client.getUsage(today.slice(0, 7) + '-01', addDays(today, 1));
+        return `支持标准账单接口，本月累计用量 ${(Number(u.total_usage || 0) / 100).toFixed(2)} ${client.currency}`;
+      } catch {
+        const b = await client.getUserBalance();
+        const infos = (b.balance_infos || []).map(x => `${x.currency} ${x.total_balance}`).join('；');
+        return `支持余额接口：${infos || '已返回余额数据'}`;
+      }
+    }],
+  ];
+  const out = [];
+  for (const [name, fn] of tests) {
+    try { out.push({ name, ok: true, detail: await fn() }); }
+    catch (e) { out.push({ name, ok: false, error: `${e.code || ''} ${e.aliMessage || e.message}`.trim(), hint: explainProviderError(client.name, e) }); }
+  }
+  return out;
+}
+
 async function testConnection(body) {
   if (body.provider === 'tencent') return testTencent(body);
+  if (body.provider === 'deepseek') return testDeepSeek(body);
+  if (body.provider === 'openrouter') return testOpenRouter(body);
+  if (body.provider === 'anthropic') return testAnthropic(body);
+  if (body.provider === 'openai_compat') return testOpenAICompat(body);
   let client;
   const a = store.aliyunSettings();
   const msRegion = MS_REGIONS.includes(body.msRegion) ? body.msRegion : a.msRegion, bssSite = Object.hasOwn(BSS_ENDPOINTS, body.bssSite) ? body.bssSite : a.bssSite;
@@ -1230,7 +1446,9 @@ route('GET', '/api/admin/settings', async (req, res) => json(req, res, 200, admi
 route('PUT', '/api/admin/settings', async (req, res, ctx) => json(req, res, 200, await putSettings(await readJson(req), ctx)), { admin: true });
 route('POST', '/api/admin/test', async (req, res, ctx) => {
   const body = await readJson(req);
-  if (body.provider === 'tencent') store.audit(ctx.user.username, ctx.ip, 'tencent.test', str(body.secretId) ? { secretId: maskId(str(body.secretId)) } : null);
+  const p = String(body.provider || 'aliyun');
+  if (p === 'tencent') store.audit(ctx.user.username, ctx.ip, 'tencent.test', str(body.secretId) ? { secretId: maskId(str(body.secretId)) } : null);
+  else if (['deepseek', 'openrouter', 'anthropic', 'openai_compat'].includes(p)) store.audit(ctx.user.username, ctx.ip, `${p}.test`, str(body.apiKey) ? { apiKey: maskSecretKey(str(body.apiKey)) } : null);
   else store.audit(ctx.user.username, ctx.ip, 'aliyun.test', str(body.accessKeyId) ? { accessKeyId: maskId(str(body.accessKeyId)) } : null);
   return json(req, res, 200, { results: await testConnection(body) });
 }, { admin: true });

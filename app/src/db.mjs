@@ -5,6 +5,7 @@
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { encrypt, decrypt, sha256, randomToken } from './crypto.mjs';
 import { DEFAULT_CALLS } from './prom.mjs';
+import { DEFAULT_DEEPSEEK, DEFAULT_OPENROUTER, DEFAULT_ANTHROPIC, DEFAULT_OPENAI_COMPAT } from './providers.mjs';
 
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER);
@@ -130,7 +131,7 @@ CREATE TABLE IF NOT EXISTS key_tags (
 );
 `;
 
-export const PROVIDERS = { aliyun: '阿里云', tencent: '腾讯云' };
+export const PROVIDERS = { aliyun: '阿里云', tencent: '腾讯云', deepseek: 'DeepSeek', openrouter: 'OpenRouter', anthropic: 'Anthropic', openai_compat: '通用代理网关' };
 export const LINE_COLS = [
   'period', 'provider', 'api_key_id', 'workspace_id', 'model', 'io', 'channel', 'stop_flag', 'kind', 'usage', 'usage_unit', 'tokens',
   'list_price', 'list_price_unit', 'gross', 'pretax', 'after_discount', 'invoice_discount', 'coupons', 'cash_coupons', 'prepaid',
@@ -348,6 +349,10 @@ export class Store {
   setSecret(k, v) { this.setSetting(k, v ? encrypt(this.key, v, k) : null); }
   aliyunSettings() { return { ...DEFAULT_ALIYUN, ...(this.getSetting('aliyun', {}) || {}) }; }
   tencentSettings() { return { ...DEFAULT_TENCENT, ...(this.getSetting('tencent', {}) || {}) }; }
+  deepseekSettings() { return { ...DEFAULT_DEEPSEEK, ...(this.getSetting('deepseek', {}) || {}) }; }
+  openrouterSettings() { return { ...DEFAULT_OPENROUTER, ...(this.getSetting('openrouter', {}) || {}) }; }
+  anthropicSettings() { return { ...DEFAULT_ANTHROPIC, ...(this.getSetting('anthropic', {}) || {}) }; }
+  openaiCompatSettings() { return { ...DEFAULT_OPENAI_COMPAT, ...(this.getSetting('openaiCompat', {}) || {}) }; }
   /** 阿里云调用次数（百炼监控投递 → 云监控 Prometheus） */
   aliyunCallsSettings() { return { ...DEFAULT_CALLS, ...(this.getSetting('aliyunCalls', {}) || {}) }; }
   syncSettings() { return { ...DEFAULT_SYNC, ...(this.getSetting('sync', {}) || {}) }; }

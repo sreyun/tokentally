@@ -20,7 +20,7 @@ import * as Day from './views/day.js';
 import * as Setup from './setup.js';
 
 const ROUTES = {
-  overview: { label: '成本概览', icon: 'overview', sub: '本期费用、预算与预测、趋势、关键发现与排行', view: Overview, filters: true },
+  overview: { label: '指挥总览', icon: 'overview', sub: 'AI 算力链路、价值收益、效率增长、成本趋势与治理全景', view: Overview, filters: true },
   keys: { label: 'Key 分析', icon: 'key', sub: '每个 API Key 的费用、用量、效率、预算与属性', view: Keys, filters: true },
   key: { label: 'API Key 详情', nav: 'keys', sub: '单个 Key 的费用、趋势、模型构成、计费项与变更', view: Key, arg: true },
   models: { label: '模型分析', icon: 'model', sub: '模型费用、Token 结构、单位成本与计费维度', view: Models, filters: true },

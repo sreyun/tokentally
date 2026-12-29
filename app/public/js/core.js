@@ -154,7 +154,7 @@ export const METRICS = { pretax: '应付金额', gross: '原价', after: '优惠
 export const metricVal = l => (ui.f.metric === 'gross' ? l.gross : ui.f.metric === 'after' ? l.after : l.pretax);
 export const NONE_KEY = '__none__';
 export const isAdmin = () => state.me?.role === 'admin';
-export const PROVIDERS = { aliyun: '阿里云', tencent: '腾讯云' };
+export const PROVIDERS = { aliyun: '阿里云', tencent: '腾讯云', deepseek: 'DeepSeek', openrouter: 'OpenRouter', anthropic: 'Anthropic', openai_compat: '通用代理网关' };
 /** 当前数据中涉及多个云厂商时才显示云厂商维度，避免单云用户看到无意义的筛选 */
 export const multiCloud = () => state.providers.length > 1;
 export const provTag = (p, force = false) => (p && (force || multiCloud()) ? `<span class="prov ${esc(p)}" title="${esc(PROVIDERS[p] || p)}">${esc(PROVIDERS[p] || p)}</span>` : '');

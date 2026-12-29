@@ -11,6 +11,10 @@ export const ACT = {
   'aliyun.ak.update': '更新阿里云 AccessKey', 'aliyun.ak.update.fail': '更新 AccessKey 验证失败', 'aliyun.ak.update.lock': '更新 AccessKey 多次验证失败', 'aliyun.ak.bootstrap': '导入阿里云 AccessKey', 'aliyun.test': '测试阿里云连接',
   'aliyun.calls.secret': '修改调用次数 Prometheus 地址 / 认证', 'aliyun.calls.secret.fail': '修改 Prometheus 认证验证失败', 'aliyun.calls.secret.lock': '修改 Prometheus 认证多次验证失败', 'aliyun.calls.sync': '同步阿里云调用次数',
   'tencent.key.update': '更新腾讯云密钥', 'tencent.key.update.fail': '更新腾讯云密钥验证失败', 'tencent.key.update.lock': '更新腾讯云密钥多次验证失败', 'tencent.key.bootstrap': '导入腾讯云密钥', 'tencent.test': '测试腾讯云连接',
+  'deepseek.key.update': '更新 DeepSeek 密钥', 'deepseek.test': '测试 DeepSeek 连接',
+  'openrouter.key.update': '更新 OpenRouter 密钥', 'openrouter.test': '测试 OpenRouter 连接',
+  'anthropic.key.update': '更新 Anthropic 密钥', 'anthropic.test': '测试 Anthropic 连接',
+  'openai_compat.key.update': '更新通用代理网关密钥', 'openai_compat.test': '测试通用代理网关连接',
   'sync.trigger': '触发同步', 'budgets.update': '修改预算', 'keytags.update': '修改成本中心 / 负责人', 'keyauth.update': '修改 Key 模型授权', 'costcenters.update': '修改成本中心列表', 'alert.update': '修改告警设置', 'alert.test': '发送测试消息', 'alert.test.fail': '测试消息发送失败',
   'alert.sent': '告警 / 报表已发送', 'alert.report.send': '手动发送报表', 'backup.create': '创建备份', 'backup.download': '下载备份', 'backup.download.fail': '下载备份验证失败', 'backup.download.lock': '下载备份多次验证失败', 'demo.clear': '清除演示数据', 'share.create': '生成分享链接', 'share.revoke': '撤销分享链接',
   'network.update': '修改客户端 IP 来源', 'network.update.fail': '修改客户端 IP 来源验证失败', 'network.update.lock': '修改客户端 IP 来源多次验证失败', 'user.unlock.cli': '命令行解除锁定',
@@ -155,6 +159,7 @@ export const API = {
   DescribeInstanceBill: '查询实例账单', QueryBillOverview: '查询账单总览', ListWorkspaces: '查询业务空间列表', ListApiKeys: '查询 API Key 列表', GetApiKey: '查询 API Key 详情', ListModels: '查询百炼模型列表', ListModelPermissions: '查询空间模型权限', UpdateApiKey: '更新 API Key 权限', GetBillingOverview: '查询百炼账单汇总',
   DescribeApiKeyList: '查询 API Key 列表', DescribeModelEndpointList: '查询推理服务列表', DescribeModelList: '查询模型列表', DescribeUsageRankList: '查询用量排行', ModifyApiKeyBindings: '更新 API Key 模型绑定',
   DescribeBillSummaryByProduct: '按产品汇总账单', DescribeBillDetail: '查询账单明细',
+  GetBalance: '查询账户余额', GetCredits: '查询账户额度', ListKeys: '查询密钥列表', GetKey: '查询当前密钥', GetActivity: '查询按日用量明细', GetUsageReport: '查询 Anthropic 用量报告', GetCostReport: '查询 Anthropic 费用报告', GetSubscription: '查询订阅额度', GetUsage: '查询区间用量',
 };
 const PARAM = {
   BillingCycle: '账期', billMonth: '账期', Month: '账期', BeginTime: '开始账期', EndTime: '结束', StartTime: '开始', BillingDate: '账单日期', Granularity: '粒度',

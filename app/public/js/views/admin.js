@@ -3,7 +3,7 @@ import { $, esc, state, ui, app, http, toast, money, fmtTime, ago, p2, addMonths
 import { table } from '../table.js';
 import { actLabel, actBad, auditHtml, auditText, ipHtml, ipText, API, apiParams, OP_CAT, OP_ACT, opPairs, uaText } from '../labels.js';
 
-export const ADMIN_TABS = { aliyun: '阿里云接入', tencent: '腾讯云接入', sync: '数据同步', budgets: '预算管理', alerts: '告警通知', users: '用户管理', system: '品牌与备份', security: '安全与审计', oplog: '操作日志', logs: '系统日志', calls: '接口日志', license: '软件授权' };
+export const ADMIN_TABS = { aliyun: '阿里云接入', tencent: '腾讯云接入', providers: '模型供应商与代理', sync: '数据同步', budgets: '预算管理', alerts: '告警通知', users: '用户管理', system: '品牌与备份', security: '安全与审计', oplog: '操作日志', logs: '系统日志', calls: '接口日志', license: '软件授权' };
 const POLICY = {
   Version: '1',
   Statement: [
@@ -23,7 +23,7 @@ export async function render(v, tab) {
   if (!Object.hasOwn(ADMIN_TABS, tab)) tab = 'aliyun';
   v.innerHTML = `<div class="row" style="margin-bottom:14px"><div class="seg scroll" role="tablist" aria-label="系统管理">${Object.entries(ADMIN_TABS).map(([k, l]) => `<button type="button" role="tab" data-go="#/admin/${k}" aria-pressed="${tab === k}" aria-selected="${tab === k}">${l}</button>`).join('')}</div></div><div id="adm"><div class="nodata">加载中…</div></div>`;
   const el = $('#adm', v);
-  try { await ({ aliyun, tencent, sync, budgets, alerts, users, system, security, oplog, logs, calls, license })[tab](el); }
+  try { await ({ aliyun, tencent, providers, sync, budgets, alerts, users, system, security, oplog, logs, calls, license })[tab](el); }
   catch (e) { el.innerHTML = `<div class="notice err">${icon('warn')}<div><b>加载失败</b><span class="why">${esc(e.message)}</span></div></div>`; }
 }
 
@@ -337,6 +337,122 @@ async function tencent(el) {
     form: $('#tcForm', el), idField: 'secretId', secretField: 'secretKey', settingsKey: 'tencent', reload: () => refresh(el, () => tencent(el)),
     testBody: fd => (fd ? { provider: 'tencent', secretId: fd.secretId, secretKey: fd.secretKey, region: fd.region, site: fd.site } : { provider: 'tencent' }),
   });
+}
+
+/* ---------------- 通用模型供应商与代理商（DeepSeek / OpenRouter / Anthropic / 通用协议网关） ---------------- */
+async function providers(el) {
+  const s = await http('GET', '/api/admin/settings');
+  const ds = s.deepseek || {}, or = s.openrouter || {}, an = s.anthropic || {}, oc = s.openaiCompat || {};
+  const badge = st => (st === 'ok' ? '<span class="pill good">已配置</span>' : st === 'undecryptable' ? '<span class="pill bad">主密钥不匹配</span>' : '<span class="pill neutral">未配置</span>');
+  const dsBal = (ds.balance?.infos || []).map(b => `${b.currency} ${b.total_balance}`).join(' · ');
+  const orCred = or.credits ? `总额 $${Number(or.credits.total_credits || 0).toFixed(2)} · 已用 $${Number(or.credits.total_usage || 0).toFixed(4)}` : '';
+
+  el.innerHTML = `<div class="bi">
+    <section class="panel c6">
+      <div class="panel-h"><h3>DeepSeek 官方 API</h3>${badge(ds.secretState)}<span class="sub">${dsBal ? '余额：' + esc(dsBal) : '自动追踪账户余额变动与可用模型'}</span></div>
+      <form id="dsForm" class="form-grid" autocomplete="off">
+        <label class="field"><span>API Base URL</span><input class="inp mono" name="baseUrl" value="${esc(ds.baseUrl || 'https://api.deepseek.com')}" placeholder="https://api.deepseek.com"></label>
+        <label class="field"><span>美元折算汇率（USD → CNY）</span><input class="inp" type="number" step="0.01" min="1" max="50" name="usdRate" value="${esc(ds.usdRate ?? 7.25)}"></label>
+        <label class="field" style="grid-column:1/-1"><span>DeepSeek API Key ${ds.apiKey ? `（当前 ${esc(ds.apiKey)}）` : ''}</span><input class="inp mono" type="password" name="apiKey" placeholder="留空保持不变；输入 sk-... 更换" autocomplete="new-password"></label>
+        <label class="field" style="grid-column:1/-1"><span>当前登录密码（修改或清除 Key 时必填）</span><input class="inp" type="password" name="confirmPassword" placeholder="仅更换/清除 API Key 时需要" autocomplete="current-password"></label>
+        <div class="row" style="grid-column:1/-1;gap:8px">
+          <button type="submit" class="btn primary">保存配置</button>
+          <button type="button" class="btn" data-pt="deepseek">测试连接</button>
+          ${ds.secretState === 'ok' ? '<button type="button" class="btn danger" data-pclear="deepseek">清除密钥</button>' : ''}
+        </div>
+      </form>
+      <div class="test-list" data-pout="deepseek" aria-live="polite"></div>
+    </section>
+
+    <section class="panel c6">
+      <div class="panel-h"><h3>OpenRouter</h3>${badge(or.secretState)}<span class="sub">${orCred ? esc(orCred) : '推荐 Provisioning Key，支持按日 × 模型精确明细'}</span></div>
+      <form id="orForm" class="form-grid" autocomplete="off">
+        <label class="field"><span>API Base URL</span><input class="inp mono" name="baseUrl" value="${esc(or.baseUrl || 'https://openrouter.ai/api/v1')}" placeholder="https://openrouter.ai/api/v1"></label>
+        <label class="field"><span>美元折算汇率（USD → CNY）</span><input class="inp" type="number" step="0.01" min="1" max="50" name="usdRate" value="${esc(or.usdRate ?? 7.25)}"></label>
+        <label class="field" style="grid-column:1/-1"><span>OpenRouter Key（Provisioning Key 或普通 Key）${or.apiKey ? `（当前 ${esc(or.apiKey)}）` : ''}</span><input class="inp mono" type="password" name="apiKey" placeholder="留空保持不变；输入 sk-or-v1-... 更换" autocomplete="new-password"></label>
+        <label class="field" style="grid-column:1/-1"><span>当前登录密码（修改或清除 Key 时必填）</span><input class="inp" type="password" name="confirmPassword" placeholder="仅更换/清除 API Key 时需要" autocomplete="current-password"></label>
+        <div class="row" style="grid-column:1/-1;gap:8px">
+          <button type="submit" class="btn primary">保存配置</button>
+          <button type="button" class="btn" data-pt="openrouter">测试连接</button>
+          ${or.secretState === 'ok' ? '<button type="button" class="btn danger" data-pclear="openrouter">清除密钥</button>' : ''}
+        </div>
+      </form>
+      <div class="test-list" data-pout="openrouter" aria-live="polite"></div>
+    </section>
+
+    <section class="panel c6">
+      <div class="panel-h"><h3>Anthropic（Claude / Anthropic 协议）</h3>${badge(an.secretState)}<span class="sub">使用 x-api-key + anthropic-version；Admin Key 支持组织空间、全量 Key、按日缓存/Token 与账单同步</span></div>
+      <form id="anForm" class="form-grid" autocomplete="off">
+        <label class="field"><span>API Base URL</span><input class="inp mono" name="baseUrl" value="${esc(an.baseUrl || 'https://api.anthropic.com')}" placeholder="https://api.anthropic.com 或 Anthropic 协议代理地址"></label>
+        <label class="field"><span>Anthropic-Version</span><input class="inp mono" name="version" value="${esc(an.version || '2023-06-01')}" placeholder="2023-06-01"></label>
+        <label class="field"><span>美元折算汇率（USD → CNY）</span><input class="inp" type="number" step="0.01" min="1" max="50" name="usdRate" value="${esc(an.usdRate ?? 7.25)}"></label>
+        <label class="field" style="grid-column:1/-1"><span>Anthropic Key（推荐 sk-ant-admin... 或普通 API Key）${an.apiKey ? `（当前 ${esc(an.apiKey)}）` : ''}</span><input class="inp mono" type="password" name="apiKey" placeholder="留空保持不变；输入 sk-ant-... 更换" autocomplete="new-password"></label>
+        <label class="field" style="grid-column:1/-1"><span>当前登录密码（修改或清除 Key 时必填）</span><input class="inp" type="password" name="confirmPassword" placeholder="仅更换/清除 API Key 时需要" autocomplete="current-password"></label>
+        <div class="row" style="grid-column:1/-1;gap:8px">
+          <button type="submit" class="btn primary">保存配置</button>
+          <button type="button" class="btn" data-pt="anthropic">测试连接</button>
+          ${an.secretState === 'ok' ? '<button type="button" class="btn danger" data-pclear="anthropic">清除密钥</button>' : ''}
+        </div>
+      </form>
+      <div class="test-list" data-pout="anthropic" aria-live="polite"></div>
+    </section>
+
+    <section class="panel c6">
+      <div class="panel-h"><h3>通用代理商 / 中转网关（OpenAI &amp; Anthropic 协议）</h3>${badge(oc.secretState)}<span class="sub">适配 OneAPI / NewAPI / LiteLLM / 硅基流动 / 月之暗面 / 智谱 / Claude 中转等</span></div>
+      <form id="ocForm" class="form-grid" autocomplete="off">
+        <label class="field"><span>显示名称</span><input class="inp" name="name" value="${esc(oc.name || '通用代理网关')}" maxlength="32" placeholder="如：公司 NewAPI 网关 / Claude 中转"></label>
+        <label class="field"><span>协议类型</span><select class="inp" name="protocol">${opt('openai', 'OpenAI 协议（Bearer）', oc.protocol || 'openai')}${opt('anthropic', 'Anthropic 协议（x-api-key）', oc.protocol || 'openai')}</select></label>
+        <label class="field" style="grid-column:1/-1"><span>API Base URL</span><input class="inp mono" name="baseUrl" value="${esc(oc.baseUrl || '')}" placeholder="如：https://api.siliconflow.cn/v1 或 https://newapi.example.com"></label>
+        <label class="field"><span>结算币种</span><select class="inp" name="currency">${opt('CNY', '人民币（CNY）', oc.currency || 'CNY')}${opt('USD', '美元（USD）', oc.currency || 'CNY')}</select></label>
+        <label class="field"><span>美元折算汇率（USD 时生效）</span><input class="inp" type="number" step="0.01" min="1" max="50" name="usdRate" value="${esc(oc.usdRate ?? 7.25)}"></label>
+        <label class="field" style="grid-column:1/-1"><span>API Key ${oc.apiKey ? `（当前 ${esc(oc.apiKey)}）` : ''}</span><input class="inp mono" type="password" name="apiKey" placeholder="留空保持不变；输入 sk-... 更换" autocomplete="new-password"></label>
+        <label class="field" style="grid-column:1/-1"><span>当前登录密码（修改或清除 Key 时必填）</span><input class="inp" type="password" name="confirmPassword" placeholder="仅更换/清除 API Key 时需要" autocomplete="current-password"></label>
+        <div class="row" style="grid-column:1/-1;gap:8px">
+          <button type="submit" class="btn primary">保存配置</button>
+          <button type="button" class="btn" data-pt="openai_compat">测试连接</button>
+          ${oc.secretState === 'ok' ? '<button type="button" class="btn danger" data-pclear="openai_compat">清除密钥</button>' : ''}
+        </div>
+      </form>
+      <div class="test-list" data-pout="openai_compat" aria-live="polite"></div>
+    </section>
+  </div>`;
+
+  const bindOne = (formId, settingsKey, providerId) => {
+    const form = $(formId, el);
+    const out = el.querySelector(`[data-pout="${providerId}"]`);
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(form));
+      const payload = { ...fd };
+      if (!payload.apiKey) { delete payload.apiKey; delete payload.confirmPassword; }
+      try {
+        await http('PUT', '/api/admin/settings', { [settingsKey]: payload });
+        toast('配置已保存，已加入自动同步');
+        await refresh(el, () => providers(el));
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    el.querySelector(`[data-pt="${providerId}"]`)?.addEventListener('click', async () => {
+      const fd = Object.fromEntries(new FormData(form));
+      out.innerHTML = '<div class="muted" style="margin-top:8px">正在测试连接…</div>';
+      try {
+        const r = await http('POST', '/api/admin/test', { provider: providerId, ...fd });
+        out.innerHTML = (r.results || []).map(x => `<div class="test-item ${x.ok ? 'ok' : 'bad'}"><b>${x.ok ? '✓' : '✕'} ${esc(x.name)}</b><span>${esc(x.ok ? x.detail : (x.hint || x.error))}</span></div>`).join('');
+      } catch (err) { out.innerHTML = `<div class="bad-text" style="margin-top:8px">${esc(err.message)}</div>`; }
+    });
+    el.querySelector(`[data-pclear="${providerId}"]`)?.addEventListener('click', async () => {
+      const pw = form.querySelector('[name=confirmPassword]')?.value;
+      if (!pw) { toast('请先在上方输入当前登录密码再清除密钥', 'err'); return; }
+      try {
+        await http('PUT', '/api/admin/settings', { [settingsKey]: { clearKey: true, confirmPassword: pw } });
+        toast('已清除密钥');
+        await refresh(el, () => providers(el));
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  };
+  bindOne('#dsForm', 'deepseek', 'deepseek');
+  bindOne('#orForm', 'openrouter', 'openrouter');
+  bindOne('#anForm', 'anthropic', 'anthropic');
+  bindOne('#ocForm', 'openaiCompat', 'openai_compat');
 }
 
 /* ---------------- 数据同步 ---------------- */
