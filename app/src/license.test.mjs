@@ -1,9 +1,13 @@
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   verifyLicenseToken,
   signLicenseToken,
+  activateOnline,
+  verifyOnlineWithProof,
+  verifyReceiptMessage,
   COMMUNITY_LIMITS,
   PRO_LIMITS,
   licenseUpgradeHint,
@@ -107,4 +111,66 @@ test('upgrade page complies with strict script-src self CSP', () => {
   const actHtml = upgradePageHtml({ status: { edition: 'pro', state: 'valid', perpetual: true, customer: 'Acme', serial: 'TT-1', limits: PRO_LIMITS }, buyUrl: 'https://store.sreyun.com/portal/products/tokentally', machineId: 'MC-TEST123456' });
   assert.match(actHtml, /已激活 · Pro 专业版/);
   assert.doesNotMatch(actHtml, /¥1,995|¥399|store\.sreyun\.com/);
+});
+
+test('v1.21.0 financial hardening: negative expiry, revoked key, machine binding, clock rollback, signed verify receipt', async () => {
+  const now = new Date('2026-12-29T12:00:00Z');
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const mc = 'MC-TOKENTALLY-01';
+  const pubRaw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64');
+
+  // 1. Negative expires_at must be rejected
+  const negTok = signLicenseToken({ product: 'tokentally', edition: 'pro', issued_at: nowSec - 60, expires_at: -5 }, privateKey);
+  assert.equal(verifyLicenseToken(negTok, { keys: [publicKey], now }).state, 'invalid');
+
+  // 2. Revoked KID rejected
+  const revTok = signLicenseToken({ product: 'tokentally', kid: '2026-revoked', edition: 'pro', issued_at: nowSec - 60, expires_at: 0 }, privateKey);
+  const revRes = verifyLicenseToken(revTok, { keys: [publicKey], keyEntries: [{ kid: '2026-revoked', public_key: pubRaw, status: 'revoked' }], now });
+  assert.equal(revRes.state, 'invalid');
+
+  // 3. Machine mismatch & clock rollback rejected
+  const okTok = signLicenseToken({ id: 'TT-OK-1', product: 'tokentally', kid: '2026-live', edition: 'pro', install_id: mc, issued_at: nowSec - 60, expires_at: 0 }, privateKey);
+  assert.equal(verifyLicenseToken(okTok, { keys: [publicKey], machineId: 'MC-OTHER', now }).state, 'invalid');
+  assert.equal(verifyLicenseToken(okTok, { keys: [publicKey], machineId: mc, now, hwmUnix: nowSec + 3600 }).state, 'clock_tampered');
+
+  // 4. Signed online verify receipt + replaced_by traversal + lhd_ device token
+  let mode = 'forged';
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/v1/client/activate-code') {
+        res.end(JSON.stringify({ serial: 'TT-OK-1', file: `TOKENTALLY-LIC1.${okTok}`, verify_token: 'lhd_tt_dev_1' }));
+        return;
+      }
+      if (req.url === '/api/v1/client/verify') {
+        if (mode === 'forged') {
+          res.end(JSON.stringify({ status: 'valid', server_time: nowSec, nonce: body.nonce, proof: 'bad' }));
+          return;
+        }
+        const st = body.serial === 'TT-OK-1' ? 'replaced' : 'valid';
+        const rep = body.serial === 'TT-OK-1' ? 'TT-OK-2' : '';
+        const msg = verifyReceiptMessage(body.serial, body.machine_code, st, rep, body.nonce, nowSec);
+        const sig = crypto.sign(null, msg, privateKey).toString('base64url');
+        res.end(JSON.stringify({ status: st, replaced_by: rep, server_time: nowSec, key_id: '2026-live', nonce: body.nonce, proof: sig }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  try {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const act = await activateOnline({ activationCode: 'AAAAA-BBBBB-CCCCC-DDDDD', machineId: mc, baseUrl });
+    assert.equal(act.verifyToken, 'lhd_tt_dev_1');
+    await assert.rejects(() => verifyOnlineWithProof({ serial: 'TT-OK-1', machineId: mc, bearer: act.verifyToken, baseUrl, keys: [publicKey], now }));
+    mode = 'replace';
+    const ver = await verifyOnlineWithProof({ serial: 'TT-OK-1', machineId: mc, bearer: act.verifyToken, baseUrl, keys: [publicKey], now });
+    assert.equal(ver.status, 'valid');
+  } finally {
+    srv.close();
+  }
 });
