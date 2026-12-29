@@ -39,9 +39,22 @@
         </span>
         <span class="tb-group" id="rangeBox" hidden>
           <select class="inp" id="preset" aria-label="快捷时间范围">
-            <option value="today">今天</option><option value="yesterday">昨天</option><option value="7">近 7 天</option>
-            <option value="30">近 30 天</option><option value="90">近 90 天</option><option value="mtd">本月至今</option>
-            <option value="lastmonth">上月</option><option value="custom">自定义</option>
+            <optgroup label="常用">
+              <option value="today">今天</option><option value="yesterday">昨天</option><option value="7">近 7 天</option>
+              <option value="30">近 30 天</option><option value="90">近 90 天</option><option value="365">近 1 年</option>
+            </optgroup>
+            <optgroup label="月度">
+              <option value="mtd">本月至今</option><option value="lastmonth">上月</option>
+            </optgroup>
+            <optgroup label="季度">
+              <option value="qtd">本季度至今</option><option value="lastquarter">上季度</option>
+              <option value="q1">第一季度（Q1）</option><option value="q2">第二季度（Q2）</option>
+              <option value="q3">第三季度（Q3）</option><option value="q4">第四季度（Q4）</option>
+            </optgroup>
+            <optgroup label="年度">
+              <option value="ytd">本年至今</option><option value="lastyear">去年全年</option>
+            </optgroup>
+            <option value="custom">自定义</option>
           </select>
           <input class="inp" type="date" id="from" aria-label="开始日期">
           <span class="muted">–</span>

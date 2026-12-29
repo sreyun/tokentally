@@ -28,7 +28,7 @@ import {
   upgradePageHtml, upgradePageJs, licenseUpgradeHint, PRO_LIMITS, PRODUCT_CODE, DEFAULT_HUB_URL,
 } from './license.mjs';
 
-const VERSION = '1.14.1';
+const VERSION = '1.14.3';
 
 /* ===================================================================
  * 系统日志：所有运行日志同时输出到控制台并写入数据库（system_log，保留 SYSTEM_LOG_DAYS 天），

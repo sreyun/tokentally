@@ -49,7 +49,7 @@ let route = { name: 'overview', arg: '' };
  *  - 地址不带查询串时（旧书签、手工输入）沿用当前周期与筛选，并改写为完整地址
  */
 const FQ_KEYS = ['provider', 'ws', 'cc', 'owner', 'key', 'model', 'dir', 'item', 'channel', 'q'];
-const RANGE_PRESETS = ['today', 'yesterday', '7', '30', '90', 'mtd', 'lastmonth'];
+const RANGE_PRESETS = ['today', 'yesterday', '7', '30', '90', '365', 'mtd', 'lastmonth', 'qtd', 'lastquarter', 'q1', 'q2', 'q3', 'q4', 'ytd', 'lastyear'];
 function splitHash(h = location.hash) {
   const s = (h || '').replace(/^#\/?/, ''), i = s.indexOf('?');
   return { path: i < 0 ? s : s.slice(0, i), query: i < 0 ? null : s.slice(i + 1) };
@@ -429,6 +429,7 @@ function renderPeriod() {
   const s = synced.get(p.cycle);
   $('#finalBadge').innerHTML = p.mode !== 'month' ? '' : !s ? '<span class="pill neutral period-badge">未同步</span>' : s.final ? '<span class="pill good period-badge" title="次月 3 日后阿里云已出账，为终版账单">已出账</span>' : '<span class="pill warn period-badge" title="账单持续入账中，数据随同步更新">未出账</span>';
   $('#btnNext').disabled = p.cycle >= cur;
+  updatePresetLabels(state.today || new Date().toISOString().slice(0, 10));
   $('#preset').value = p.preset;
   // 未点“应用”的自定义日期只保存在草稿中：不写入当前周期，不进入地址，也不会被轮询刷新悄悄加载
   const from = draft?.from ?? p.from, to = draft?.to ?? p.to;
@@ -440,14 +441,46 @@ function renderPeriod() {
   $('#from').title = err || '开始日期';
 }
 let draft = null;
+/** 计算某年某季度的起止日期（q = 1..4） */
+function quarterBounds(year, q) {
+  const sm = String((q - 1) * 3 + 1).padStart(2, '0');
+  const em = String(q * 3).padStart(2, '0');
+  return { from: `${year}-${sm}-01`, to: lastDayOf(`${year}-${em}`) };
+}
+/** 随当前日期动态刷新季度 / 年度下拉项文字，清晰显示具体年份与季度 */
+function updatePresetLabels(today) {
+  const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7)), curQ = Math.ceil(m / 3);
+  const prevY = curQ === 1 ? y - 1 : y, prevQ = curQ === 1 ? 4 : curQ - 1;
+  const set = (val, text) => { const o = $(`#preset option[value="${val}"]`); if (o) o.textContent = text; };
+  set('qtd', `本季度至今（${y} Q${curQ}）`);
+  set('lastquarter', `上季度（${prevY} Q${prevQ}）`);
+  for (let q = 1; q <= 4; q++) {
+    const qy = q <= curQ ? y : y - 1;
+    set(`q${q}`, `${qy} Q${q}${q === curQ && qy === y ? '（至今）' : ''}`);
+  }
+  set('ytd', `本年至今（${y}）`);
+  set('lastyear', `上年度（${y - 1} 全年）`);
+}
 function applyPreset(preset) {
   const t = state.today, p = ui.period;
+  const y = Number(t.slice(0, 4)), m = Number(t.slice(5, 7)), curQ = Math.ceil(m / 3);
   p.preset = preset;
   if (preset === 'today') p.from = p.to = t;
   else if (preset === 'yesterday') p.from = p.to = addDays(t, -1);
   else if (/^\d+$/.test(preset)) { p.to = t; p.from = addDays(t, -(Number(preset) - 1)); }
   else if (preset === 'mtd') { p.from = t.slice(0, 7) + '-01'; p.to = t; }
   else if (preset === 'lastmonth') { const c = addMonths(t.slice(0, 7), -1); p.from = c + '-01'; p.to = lastDayOf(c); }
+  else if (preset === 'qtd') { const b = quarterBounds(y, curQ); p.from = b.from; p.to = t; }
+  else if (preset === 'lastquarter') {
+    const py = curQ === 1 ? y - 1 : y, pq = curQ === 1 ? 4 : curQ - 1;
+    const b = quarterBounds(py, pq); p.from = b.from; p.to = b.to;
+  } else if (/^q[1-4]$/.test(preset)) {
+    const q = Number(preset[1]);
+    const qy = q <= curQ ? y : y - 1;
+    const b = quarterBounds(qy, q);
+    p.from = b.from; p.to = b.to > t ? t : b.to;
+  } else if (preset === 'ytd') { p.from = `${y}-01-01`; p.to = t; }
+  else if (preset === 'lastyear') { p.from = `${y - 1}-01-01`; p.to = `${y - 1}-12-31`; }
 }
 /** 顶栏切换周期：改写当前地址（不新增浏览记录）并重新加载 */
 function periodApplied() { draft = null; savePeriod(); renderPeriod(); commitPeriodUrl(true); loadData(); }
