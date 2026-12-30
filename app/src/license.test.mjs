@@ -108,9 +108,11 @@ test('upgrade page complies with strict script-src self CSP', () => {
   assert.match(html, /¥1,995/);
   assert.match(upgradePageJs(), /X-CSRF-Token/);
 
-  const actHtml = upgradePageHtml({ status: { edition: 'pro', state: 'valid', perpetual: true, customer: 'Acme', serial: 'TT-1', limits: PRO_LIMITS }, buyUrl: 'https://store.sreyun.com/portal/products/tokentally', machineId: 'MC-TEST123456' });
+  const actHtml = upgradePageHtml({ status: { edition: 'pro', state: 'valid', perpetual: true, customer: 'buyer@acme.com', serial: 'TT-1', limits: PRO_LIMITS }, buyUrl: 'https://store.sreyun.com/portal/products/tokentally', machineId: 'MC-TEST123456' });
   assert.match(actHtml, /已激活 · Pro 专业版/);
-  assert.doesNotMatch(actHtml, /¥1,995|¥399|store\.sreyun\.com/);
+  assert.match(actHtml, /id="actCode"/);
+  assert.match(actHtml, /id="licFile"/);
+  assert.doesNotMatch(actHtml, /¥1,995|¥399|store\.sreyun\.com|buyer@acme\.com|授权主体|id="actEmail"/);
 });
 
 test('v1.21.0 financial hardening: negative expiry, revoked key, machine binding, clock rollback, signed verify receipt', async () => {

@@ -1343,17 +1343,20 @@ function currentLicense() {
 function licenseOut() {
   const st = currentLicense();
   const base = hubUrl() || DEFAULT_HUB_URL;
+  const isActivated = st.edition !== 'community' && (st.state === 'valid' || st.state === 'grace');
+  const rawCust = st.claims?.customer || '';
+  const customer = (isActivated || st.claims?.serial || String(rawCust).includes('@')) ? '' : rawCust;
   return {
     edition: st.edition,
     state: st.state,
     reason: st.reason || '',
     serial: st.claims?.serial || '',
-    customer: st.claims?.customer || '',
+    customer,
     expiresAt: st.expiresAt || null,
     perpetual: !!st.perpetual,
     limits: st.limits,
     machineCode: machineCode(config.dataDir),
-    buyUrl: `${base}/portal/products/${PRODUCT_CODE}`,
+    buyUrl: isActivated ? '' : `${base}/portal/products/${PRODUCT_CODE}`,
     upgradePath: '/upgrade',
   };
 }

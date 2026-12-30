@@ -1559,7 +1559,7 @@ async function license(el) {
       <div><span>批量授权 / 分享报表</span><b>${lim.allowBatchModelAuth ? '已开通' : '社区版未开通'}</b></div>
     </div>
     <div class="row" style="margin-top:14px;gap:10px;align-items:center">
-      <a class="btn primary" href="/upgrade">打开授权激活与订阅管理 ↗</a>
+      <a class="btn primary" href="/upgrade">${ed !== 'community' ? '管理或更换软件授权 ↗' : '打开授权激活与订阅管理 ↗'}</a>
       <span class="hint">到期平滑回退社区版，历史账单与成本数据完整保留。</span>
     </div></section>`;
 }
